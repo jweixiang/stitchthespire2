@@ -1,0 +1,1142 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Text.Json;
+using HarmonyLib;
+using MegaCrit.Sts2.Core.Entities.Ascension;
+using MegaCrit.Sts2.Core.Helpers;
+using MegaCrit.Sts2.Core.Modding;
+using MegaCrit.Sts2.Core.Multiplayer.Game.Lobby;
+using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.RelicPools;
+using MegaCrit.Sts2.Core.Nodes;
+using MegaCrit.Sts2.Core.Nodes.Screens.CustomRun;
+using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
+using MegaCrit.Sts2.Core.Rooms;
+using MegaCrit.Sts2.Core.Runs;
+using MegaCrit.Sts2.Core.Saves;
+
+class Program
+{
+    [ModuleInitializer]
+    public static void Init()
+    {
+        string dataDir = Environment.GetEnvironmentVariable("STS2_DIR")
+            ?? @"E:\Steam\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64";
+        System.Runtime.Loader.AssemblyLoadContext.Default.Resolving += (ctx, name) =>
+        {
+            string p = System.IO.Path.Combine(dataDir, name.Name + ".dll");
+            return System.IO.File.Exists(p) ? ctx.LoadFromAssemblyPath(p) : null;
+        };
+    }
+
+    static void SetField(object obj, string name, object value)
+    {
+        var t = obj.GetType();
+        FieldInfo f = null;
+        while (t != null && f == null)
+        {
+            f = t.GetField(name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+            t = t.BaseType;
+        }
+        if (f == null) throw new Exception($"field {name} not found on {obj.GetType()}");
+        f.SetValue(obj, value);
+    }
+
+    static RunState FakeRun(string seed, bool isCustom)
+    {
+        var rs = (RunState)RuntimeHelpers.GetUninitializedObject(typeof(RunState));
+        SetField(rs, "<Rng>k__BackingField", new RunRngSet(seed));
+        SetField(rs, "_currentActIndex", 2);
+        SetField(rs, "<IsCustomGame>k__BackingField", isCustom);
+        return rs;
+    }
+
+    static int _failures;
+
+    static void Check(string label, bool ok, string detail = "")
+    {
+        Console.WriteLine($"{(ok ? "PASS" : "FAIL")}  {label}{(detail.Length > 0 ? ": " + detail : "")}");
+        if (!ok) _failures++;
+    }
+
+    static JsonElement ReadJson(string path)
+    {
+        using var doc = JsonDocument.Parse(File.ReadAllText(path));
+        return doc.RootElement.Clone();
+    }
+
+    static string StringProp(JsonElement root, string name) =>
+        root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString() ?? ""
+            : "<missing>";
+
+    static string RoomSig(RoomSet rooms) =>
+        string.Join("|",
+            string.Join(",", rooms.events.Select(e => e.Id.ToString())),
+            string.Join(",", rooms.normalEncounters.Select(e => e.Id.ToString())),
+            string.Join(",", rooms.eliteEncounters.Select(e => e.Id.ToString())),
+            rooms.Boss.Id.ToString(),
+            rooms.Ancient.Id.ToString(),
+            rooms.SecondBoss?.Id.ToString() ?? "-");
+
+    /// <summary>
+    /// Builds the rooms the game itself would generate for a seed, then checks
+    /// that ActRoomReplay reproduces them. This catches a missed up_front
+    /// consumer (for example the relic grab bags) without needing a real run.
+    /// </summary>
+    static void ReplayChecks(Assembly mod, string s1, string s2)
+    {
+        var replayType = mod.GetType("StitchtheSpire2.Core.ActRoomReplay");
+        MethodInfo tryCompute = replayType?.GetMethod(
+            "TryCompute",
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        Check("ActRoomReplay.TryCompute exists", tryCompute != null);
+        if (tryCompute == null) return;
+
+        RunState state = RunState.CreateForTest(seed: s1, isCustomGame: true);
+        state.SharedRelicGrabBag.Populate(
+            ModelDb.RelicPool<SharedRelicPool>().GetUnlockedRelics(state.UnlockState),
+            state.Rng.UpFront);
+        foreach (var player in state.Players)
+        {
+            player.PopulateRelicGrabBagIfNecessary(state.Rng.UpFront);
+        }
+
+        SetField(RunManager.Instance, "<State>k__BackingField", state);
+        SetField(RunManager.Instance, "<AscensionManager>k__BackingField",
+            new AscensionManager(GameMode.Standard, 0));
+        RunManager.Instance.GenerateRooms();
+
+        RoomSet replayRooms(int act)
+        {
+            object result = tryCompute.Invoke(null, new object[] { state, act, s1 });
+            return result?.GetType().GetProperty("Rooms")?.GetValue(result) as RoomSet;
+        }
+
+        for (int i = 0; i < state.Acts.Count; i++)
+        {
+            string reference = RoomSig(state.Acts[i].GetRoomsDebug());
+            RoomSet replayed = replayRooms(i);
+            Check($"replay matches vanilla rooms for act {i + 1}",
+                replayed != null && RoomSig(replayed) == reference);
+        }
+
+        string act2a = replayRooms(1) is RoomSet a ? RoomSig(a) : "";
+        string act2b = replayRooms(1) is RoomSet b ? RoomSig(b) : "";
+        Check("replay is deterministic", act2a.Length > 0 && act2a == act2b);
+
+        object other = tryCompute.Invoke(null, new object[] { state, 1, s2 });
+        RoomSet otherRooms = other?.GetType().GetProperty("Rooms")?.GetValue(other) as RoomSet;
+        Check("a different seed produces different act 2 rooms",
+            otherRooms != null && RoomSig(otherRooms) != act2a);
+
+        // Ascension 10 rolls the second boss from the same up_front stream, so
+        // the replay must consume that draw at the same point too.
+        RunState a10 = RunState.CreateForTest(seed: s1, isCustomGame: true, ascensionLevel: 10);
+        a10.SharedRelicGrabBag.Populate(
+            ModelDb.RelicPool<SharedRelicPool>().GetUnlockedRelics(a10.UnlockState),
+            a10.Rng.UpFront);
+        foreach (var player in a10.Players)
+        {
+            player.PopulateRelicGrabBagIfNecessary(a10.Rng.UpFront);
+        }
+
+        SetField(RunManager.Instance, "<State>k__BackingField", a10);
+        SetField(RunManager.Instance, "<AscensionManager>k__BackingField",
+            new AscensionManager(GameMode.Standard, 10));
+        RunManager.Instance.GenerateRooms();
+
+        int lastAct = a10.Acts.Count - 1;
+        object a10Result = tryCompute.Invoke(null, new object[] { a10, lastAct, s1 });
+        RoomSet a10Rooms = a10Result?.GetType().GetProperty("Rooms")?.GetValue(a10Result) as RoomSet;
+        string a10Ref = RoomSig(a10.Acts[lastAct].GetRoomsDebug());
+        string a10Rep = a10Rooms != null ? RoomSig(a10Rooms) : "<null>";
+        Check("replay matches vanilla last-act rooms with Double Boss",
+            a10Rooms != null && a10Rep == a10Ref,
+            a10Rep == a10Ref ? "" : $"ref boss={a10.Acts[lastAct].BossEncounter.Id} second={a10.Acts[lastAct].SecondBossEncounter?.Id}; rep {a10Rep}");
+
+        // Installing into a live act must produce the same rooms a fresh
+        // vanilla run of that seed generated (this covers SetRooms/subset).
+        var install = replayType?.GetMethod(
+            "TryInstall",
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        Check("ActRoomReplay.TryInstall exists", install != null);
+        if (install != null)
+        {
+            SetField(RunManager.Instance, "<State>k__BackingField", state);
+            SetField(RunManager.Instance, "<AscensionManager>k__BackingField",
+                new AscensionManager(GameMode.Standard, 0));
+            object[] installArgs = { state, 1, s2, "" };
+            bool installed = (bool)install.Invoke(null, installArgs);
+
+            RunState reference = RunState.CreateForTest(seed: s2, isCustomGame: true);
+            reference.SharedRelicGrabBag.Populate(
+                ModelDb.RelicPool<SharedRelicPool>().GetUnlockedRelics(reference.UnlockState),
+                reference.Rng.UpFront);
+            foreach (var player in reference.Players)
+            {
+                player.PopulateRelicGrabBagIfNecessary(reference.Rng.UpFront);
+            }
+
+            SetField(RunManager.Instance, "<State>k__BackingField", reference);
+            RunManager.Instance.GenerateRooms();
+
+            Check("installing act 2 rooms matches a fresh seed-2 run",
+                installed &&
+                RoomSig(state.Acts[1].GetRoomsDebug()) == RoomSig(reference.Acts[1].GetRoomsDebug()));
+        }
+
+        // Do not leave this scratch run visible to the state tests below.
+        SetField(RunManager.Instance, "<State>k__BackingField", null);
+    }
+
+    /// <summary>
+    /// Finds the release build from this harness's location, so the check suite
+    /// works from a checkout on any drive. STITCH_MOD_DLL overrides it.
+    /// </summary>
+    static string FindRepoRoot()
+    {
+        DirectoryInfo? dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "StitchtheSpire2.csproj")))
+        {
+            dir = dir.Parent;
+        }
+
+        return dir?.FullName
+            ?? throw new DirectoryNotFoundException(
+                "StitchtheSpire2.csproj not found above " + AppContext.BaseDirectory);
+    }
+
+    static string FindModAssembly()
+    {
+        string? env = Environment.GetEnvironmentVariable("STITCH_MOD_DLL");
+        if (!string.IsNullOrEmpty(env) && File.Exists(env))
+        {
+            return env;
+        }
+
+        string path = Path.Combine(FindRepoRoot(), "bin", "Release", "net9.0", "StitchtheSpire2.dll");
+        if (!File.Exists(path))
+        {
+            throw new FileNotFoundException("Build the mod first: dotnet build -c Release", path);
+        }
+
+        return path;
+    }
+
+    static string FindManifest()
+    {
+        string? env = Environment.GetEnvironmentVariable("STITCH_MANIFEST");
+        if (!string.IsNullOrEmpty(env) && File.Exists(env))
+        {
+            return env;
+        }
+
+        string path = Path.Combine(FindRepoRoot(), "StitchtheSpire2.json");
+        if (!File.Exists(path))
+        {
+            throw new FileNotFoundException("StitchtheSpire2.json not found in the repo root", path);
+        }
+
+        return path;
+    }
+
+    static void Main()
+    {
+        string s1 = "0Q5FV4ZWQVAB", s2 = "0Q5FV6R6FFRV", s3 = "0Q5FVD34R7D2";
+        string modPath = FindModAssembly();
+
+        string dataDir = Path.Combine(Path.GetTempPath(), "stitch-verify-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dataDir);
+        string draftPath = Path.Combine(dataDir, "run_seeds.json");
+        string legacyActivePath = Path.Combine(dataDir, "active_run.json");
+        string active1Path = Path.Combine(dataDir, "active_run1.json");
+        string active2Path = Path.Combine(dataDir, "active_run2.json");
+
+        var mod = Assembly.LoadFrom(modPath);
+
+        // The harness runs outside Godot, where the game's Log/GD static
+        // initializers touch the engine and crash. Route the mod's core logging
+        // through its test switch before any core code is called.
+        var modLogType = mod.GetType("StitchtheSpire2.Core.ModLog");
+        var modLogAvailable = modLogType.GetProperty("Available",
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        modLogAvailable.SetValue(null, false);
+
+        // ---- 0. Exact room replay reproduces the game's own generated rooms ----
+        var modelTypes = typeof(AbstractModel).Assembly.GetTypes()
+            .Where(t => !t.IsAbstract && typeof(AbstractModel).IsAssignableFrom(t) &&
+                        t.GetConstructor(Type.EmptyTypes) != null)
+            .ToArray();
+        ModelDb.Init(modelTypes);
+        var modStateProp = typeof(ModManager).GetProperty(
+            "State", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)!;
+        modStateProp.SetValue(null, Enum.Parse(modStateProp.PropertyType, "Initialized"));
+        ReplayChecks(mod, s1, s2);
+        var stitchType = mod.GetType("StitchtheSpire2.Core.StitchState");
+
+        var dataOverride = stitchType.GetProperty("DataDirectoryOverride",
+            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        var profileOverride = stitchType.GetProperty("ProfileIdOverride",
+            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        var onProfileInitialized = stitchType.GetMethod("OnProfileInitialized",
+            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        var loadPersisted = stitchType.GetMethod("LoadPersisted",
+            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        var setDraft = stitchType.GetMethod("SetDraftSeed",
+            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        var clearDraft = stitchType.GetMethod("ClearDraft",
+            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        var clearForExit = stitchType.GetMethod("ClearDraftForExit",
+            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        var tryText = stitchType.GetMethod("TryGetActSeedText",
+            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        var tryHash = stitchType.GetMethod("TryGetActSeed",
+            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        var beginRun = stitchType.GetMethod("BeginRun",
+            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        var adopt = stitchType.GetMethod("AdoptFromSave",
+            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        var onEnded = stitchType.GetMethod("OnRunEnded",
+            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        var onMultiplayerStarted = stitchType.GetMethod("OnMultiplayerRunStarted",
+            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        var onSavedAbandoned = stitchType.GetMethod("OnSavedRunAbandoned",
+            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        var draftField = stitchType.GetField("DraftSeeds",
+            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        var activeField = stitchType.GetField("ActiveSeeds",
+            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        var setExpanded = stitchType.GetMethod("SetPanelExpanded",
+            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        var panelExpanded = stitchType.GetProperty("PanelExpanded",
+            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+
+        dataOverride.SetValue(null, dataDir);
+        profileOverride.SetValue(null, 1);
+
+        // SeedHash must produce the same base value RunRngSet does, including
+        // the legacy "old..." seed format used by migrated saves.
+        var seedHash = stitchType.GetMethod("SeedHash",
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        var activeNow = (string[])activeField.GetValue(null);
+        activeNow[1] = s2;
+        Check("seed hash matches RunRngSet",
+            (ulong)seedHash.Invoke(null, new object[] { 1 }) == new RunRngSet(s2).Seed);
+        activeNow[1] = "oldabcde1234";
+        Check("seed hash matches RunRngSet for old-prefixed seeds",
+            (ulong)seedHash.Invoke(null, new object[] { 1 }) == new RunRngSet("oldabcde1234").Seed);
+        activeNow[1] = "";
+
+        // ---- 1. Startup clears the session draft mirror ----
+        File.WriteAllText(draftPath, JsonSerializer.Serialize(new
+        {
+            version = 1,
+            act1 = s1,
+            act2 = s2,
+            act3 = s3
+        }));
+        loadPersisted.Invoke(null, null);
+
+        Check("startup creates the draft mirror", File.Exists(draftPath));
+        JsonElement draft = ReadJson(draftPath);
+        Check("startup empties act1", StringProp(draft, "act1") == "", StringProp(draft, "act1"));
+        Check("startup empties act2", StringProp(draft, "act2") == "", StringProp(draft, "act2"));
+        Check("startup empties act3", StringProp(draft, "act3") == "", StringProp(draft, "act3"));
+        Check("startup writes draft schema 1",
+            draft.TryGetProperty("version", out JsonElement draftSchema) && draftSchema.GetInt32() == 1,
+            draft.TryGetProperty("version", out JsonElement draftSchemaProbe)
+                ? draftSchemaProbe.ToString()
+                : "<missing>");
+        Check("startup keeps the note", StringProp(draft, "note").Length > 0);
+        Check("startup writes no global active_run.json", !File.Exists(legacyActivePath));
+
+        var drafts = (string[])draftField.GetValue(null);
+        Check("in-memory draft starts empty",
+            drafts[0] == "" && drafts[1] == "" && drafts[2] == "");
+
+        // ---- 1b. Settings key compatibility ----
+        string settingsPath = Path.Combine(dataDir, "settings.json");
+        File.WriteAllText(settingsPath, "{\"panel_expanded\": false}");
+        loadPersisted.Invoke(null, null);
+        Check("settings use the snake_case key", !(bool)panelExpanded.GetValue(null));
+
+        setExpanded.Invoke(null, new object[] { true });
+        File.WriteAllText(settingsPath, "{\"PanelExpanded\": false}");
+        loadPersisted.Invoke(null, null);
+        Check("a legacy settings key still applies", !(bool)panelExpanded.GetValue(null));
+
+        // Leave a normal, expanded preference behind: later checks call
+        // LoadPersisted again and expect the panel to be expanded.
+        setExpanded.Invoke(null, new object[] { true });
+        File.WriteAllText(settingsPath, "{\"panel_expanded\": true}");
+
+        // ---- 2. Every edit rewrites the mirror immediately ----
+        setDraft.Invoke(null, new object[] { 0, s1 });
+        setDraft.Invoke(null, new object[] { 1, s2 });
+        setDraft.Invoke(null, new object[] { 2, s3 });
+        draft = ReadJson(draftPath);
+        Check("typing act1 rewrites the file", StringProp(draft, "act1") == s1, StringProp(draft, "act1"));
+        Check("typing act2 rewrites the file", StringProp(draft, "act2") == s2, StringProp(draft, "act2"));
+        Check("typing act3 rewrites the file", StringProp(draft, "act3") == s3, StringProp(draft, "act3"));
+
+        setDraft.Invoke(null, new object[] { 1, (string)null });
+        draft = ReadJson(draftPath);
+        Check("deleting act2 rewrites the file", StringProp(draft, "act2") == "");
+        Check("act3 survives deleting act2", StringProp(draft, "act3") == s3);
+        setDraft.Invoke(null, new object[] { 1, s2 });
+
+        // ---- 3. Starting a run snapshots the draft once ----
+        var custom = FakeRun(s1, true);
+        bool armed = (bool)beginRun.Invoke(null, new object[] { custom });
+        Check("custom run with act2/3 is armed", armed);
+        Check("profile 1 uses active_run1.json", File.Exists(active1Path));
+
+        JsonElement runFile = ReadJson(active1Path);
+        Check("run record keeps act2", StringProp(runFile, "act2") == s2, StringProp(runFile, "act2"));
+        Check("run record keeps act3", StringProp(runFile, "act3") == s3, StringProp(runFile, "act3"));
+
+        // ---- 3c. 1.0.0 record metadata ----
+        Check("run record carries schema 1",
+            runFile.TryGetProperty("schema", out JsonElement schemaElement) &&
+            schemaElement.GetInt32() == 1,
+            runFile.TryGetProperty("schema", out JsonElement schemaProbe) ? schemaProbe.ToString() : "<missing>");
+        Check("run record carries the mod version",
+            StringProp(runFile, "mod_version") == "1.0.0", StringProp(runFile, "mod_version"));
+        Check("run record carries a game version field",
+            runFile.TryGetProperty("game_version", out _));
+
+        object[] act2Args = { custom, 1, null };
+        Check("custom act 2 seed", (bool)tryText.Invoke(null, act2Args) && (string)act2Args[2] == s2,
+            (string)act2Args[2]);
+        object[] act3Args = { custom, 2, null };
+        Check("custom act 3 seed", (bool)tryText.Invoke(null, act3Args) && (string)act3Args[2] == s3,
+            (string)act3Args[2]);
+
+        // ---- 3b. The root seed follows the current act (G) ----
+        var applyRoot = stitchType.GetMethod("ApplyRootSeed",
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        Check("RunRngSet.Seed backing field found",
+            typeof(RunRngSet).GetField("<Seed>k__BackingField",
+                BindingFlags.Instance | BindingFlags.NonPublic) != null);
+
+        Check("root seed follows act 2",
+            (bool)applyRoot.Invoke(null, new object[] { custom, 1 }) &&
+            custom.Rng.Seed == new RunRngSet(s2).Seed);
+        Check("root seed follows act 3",
+            (bool)applyRoot.Invoke(null, new object[] { custom, 2 }) &&
+            custom.Rng.Seed == new RunRngSet(s3).Seed);
+
+        var activeSeedsNow = (string[])activeField.GetValue(null);
+        string savedAct3Seed = activeSeedsNow[2];
+        activeSeedsNow[2] = "";
+        Check("an act without its own seed restores the run seed",
+            (bool)applyRoot.Invoke(null, new object[] { custom, 2 }) &&
+            custom.Rng.Seed == new RunRngSet(s1).Seed);
+        activeSeedsNow[2] = savedAct3Seed;
+
+        // Move it forward again, then Act 1 must put the run seed back.
+        applyRoot.Invoke(null, new object[] { custom, 2 });
+        Check("root seed returns to the run seed for act 1",
+            (bool)applyRoot.Invoke(null, new object[] { custom, 0 }) &&
+            custom.Rng.Seed == new RunRngSet(s1).Seed,
+            custom.Rng.Seed.ToString());
+        Check("changing the root seed keeps the run seed string",
+            custom.Rng.StringSeed == s1);
+
+        setDraft.Invoke(null, new object[] { 2, "DRAFTACT3" });
+        object[] act3AfterEdit = { custom, 2, null };
+        Check("editing the draft does not change the started run",
+            (bool)tryText.Invoke(null, act3AfterEdit) && (string)act3AfterEdit[2] == s3,
+            (string)act3AfterEdit[2]);
+
+        var hasStitchedBefore = stitchType.GetMethod("HasStitchedActBefore",
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        activeSeedsNow[1] = s2;
+        activeSeedsNow[2] = "";
+        Check("HasStitchedActBefore detects stitched act 2 before act 3",
+            (bool)hasStitchedBefore.Invoke(null, new object[] { custom, 2 }));
+        activeSeedsNow[1] = "";
+        activeSeedsNow[2] = s3;
+        Check("HasStitchedActBefore is false when act 2 was unstitched",
+            !(bool)hasStitchedBefore.Invoke(null, new object[] { custom, 1 }) &&
+            !(bool)hasStitchedBefore.Invoke(null, new object[] { custom, 2 }));
+        activeSeedsNow[1] = s2;
+
+        // ---- 3d. Blank acts after a stitched one restore the run's streams ----
+        var shouldRestore = stitchType.GetMethod("ShouldRestoreRunStreams",
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        var noteReseeded = stitchType.GetMethod("NoteStreamsReseeded",
+            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        Check("streams are not restored before a stitched act reseeded them",
+            !(bool)shouldRestore.Invoke(null, new object[] { 2 }));
+        noteReseeded.Invoke(null, null);
+        Check("a stitched act marks the streams for restore on the next blank act",
+            (bool)shouldRestore.Invoke(null, new object[] { 2 }));
+        Check("act 1 never asks for a stream restore",
+            !(bool)shouldRestore.Invoke(null, new object[] { 0 }));
+
+        // Continuing in a stitched Act 2 (CurrentActIndex == 1) with Act 3 blank
+        // must remember that Act 2 already reseeded the streams.
+        var act2Continue = FakeRun(s1, true);
+        SetField(act2Continue, "_currentActIndex", 1);
+        SetField(RunManager.Instance, "<State>k__BackingField", act2Continue);
+        File.WriteAllText(active1Path, JsonSerializer.Serialize(new
+        {
+            schema = 1,
+            mod_version = "1.0.0",
+            game_version = "0.114.0",
+            run_seed = s1,
+            start_time = 0L,
+            act1 = s1,
+            act2 = s2,
+            act3 = ""
+        }));
+        adopt.Invoke(null, new object[] { s1, 0L, true });
+        Check("continuing in stitched act 2 marks streams for restore in blank act 3",
+            (bool)shouldRestore.Invoke(null, new object[] { 2 }));
+        SetField(act2Continue, "_currentActIndex", 0);
+        adopt.Invoke(null, new object[] { s1, 0L, true });
+        Check("continuing in act 1 does not mark streams for restore",
+            !(bool)shouldRestore.Invoke(null, new object[] { 1 }));
+        SetField(RunManager.Instance, "<State>k__BackingField", null);
+
+        // Re-persist the 3-act run record for section 4's profile checks.
+        setDraft.Invoke(null, new object[] { 1, s2 });
+        setDraft.Invoke(null, new object[] { 2, s3 });
+        beginRun.Invoke(null, new object[] { custom });
+
+        // ---- 4. A run in save/profile 2 cannot overwrite save 1's record ----
+        profileOverride.SetValue(null, 2);
+        string p2seed = "P2SEED000001";
+        string p2act2 = "P2ACT2SEED01";
+        string p2act3 = "P2ACT3SEED01";
+        setDraft.Invoke(null, new object[] { 1, p2act2 });
+        setDraft.Invoke(null, new object[] { 2, p2act3 });
+        var profile2Run = FakeRun(p2seed, true);
+        Check("profile 2 run is armed", (bool)beginRun.Invoke(null, new object[] { profile2Run }));
+        Check("profile 2 uses active_run2.json", File.Exists(active2Path));
+        Check("profile 2 record keeps its own seeds",
+            StringProp(ReadJson(active2Path), "act2") == p2act2,
+            StringProp(ReadJson(active2Path), "act2"));
+        Check("profile 1 record survives profile 2 starting a run",
+            StringProp(ReadJson(active1Path), "act2") == s2,
+            StringProp(ReadJson(active1Path), "act2"));
+
+        // Back to profile 1: loading save 1 must restore from active_run1.json.
+        profileOverride.SetValue(null, 1);
+        setDraft.Invoke(null, new object[] { 1, s2 });
+        setDraft.Invoke(null, new object[] { 2, "DRAFTACT3" });
+        Array.Clear((string[])activeField.GetValue(null), 0, 3);
+        adopt.Invoke(null, new object[] { s1, 0L, true });
+        object[] loadedAct3 = { custom, 2, null };
+        Check("save load restores act 3",
+            (bool)tryText.Invoke(null, loadedAct3) && (string)loadedAct3[2] == s3,
+            (string)loadedAct3[2]);
+        Check("save load leaves the draft alone",
+            ((string[])draftField.GetValue(null))[2] == "DRAFTACT3",
+            ((string[])draftField.GetValue(null))[2]);
+
+        // Loading save 2 must restore profile 2's record instead.
+        profileOverride.SetValue(null, 2);
+        Array.Clear((string[])activeField.GetValue(null), 0, 3);
+        adopt.Invoke(null, new object[] { p2seed, 0L, true });
+        object[] loadedP2 = { profile2Run, 2, null };
+        Check("profile 2 save load restores its own act 3",
+            (bool)tryText.Invoke(null, loadedP2) && (string)loadedP2[2] == p2act3,
+            (string)loadedP2[2]);
+        Check("profile 1 record still untouched",
+            StringProp(ReadJson(active1Path), "act2") == s2);
+
+        // ---- 4b. A global active_run.json is ignored ----
+        profileOverride.SetValue(null, 1);
+        File.Delete(active1Path);
+        File.Delete(active2Path);
+        File.WriteAllText(legacyActivePath, JsonSerializer.Serialize(new
+        {
+            run_seed = s1,
+            start_time = 0L,
+            act1 = s1,
+            act2 = s2,
+            act3 = s3
+        }));
+        Array.Clear((string[])activeField.GetValue(null), 0, 3);
+        adopt.Invoke(null, new object[] { s1, 0L, true });
+        Check("a global active_run.json is ignored",
+            !(bool)tryText.Invoke(null, new object[] { custom, 2, null }));
+        Check("a global record is not copied to a profile file", !File.Exists(active1Path));
+        File.Delete(legacyActivePath);
+
+        // InitProfileId must not import a global record either.
+        File.WriteAllText(legacyActivePath, JsonSerializer.Serialize(new
+        {
+            run_seed = s1,
+            act1 = s1,
+            act2 = s2,
+            act3 = s3
+        }));
+        onProfileInitialized.Invoke(null, new object[] { 1 });
+        Check("profile init does not import a global record", !File.Exists(active1Path));
+        File.Delete(legacyActivePath);
+
+        // Re-arm a profile-1 record for the checks that follow.
+        setDraft.Invoke(null, new object[] { 1, s2 });
+        setDraft.Invoke(null, new object[] { 2, s3 });
+        Check("profile 1 run re-armed before the next checks",
+            (bool)beginRun.Invoke(null, new object[] { custom }));
+        Check("profile 1 record exists again", File.Exists(active1Path));
+
+        // The 1.0.0 build has no compatibility layer to carry around.
+        var nonPublic = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+        Check("legacy seed-file type is gone",
+            mod.GetType("StitchtheSpire2.Core.StitchLegacySeedFile") == null);
+        Check("legacy directory override is gone",
+            stitchType.GetProperty("LegacyDirectoryOverride", nonPublic) == null);
+        Check("legacy migration methods are gone",
+            stitchType.GetMethod("MigrateLegacyDirectory", nonPublic) == null &&
+            stitchType.GetMethod("MigrateLegacyRunRecord", nonPublic) == null);
+
+        setDraft.Invoke(null, new object[] { 1, s2 });
+        setDraft.Invoke(null, new object[] { 2, s3 });
+
+        // ---- 4c. 1.0 record versioning refuses incompatible records ----
+        var modHealthType = mod.GetType("StitchtheSpire2.Core.ModHealth");
+        var recordIssueProp = stitchType.GetProperty("RecordIssue",
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        var gameVersionProp = modHealthType.GetProperty("GameVersion",
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        var modVersionField = modHealthType.GetField("ModVersion",
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+
+        Check("assembly reports mod version 1.0.0",
+            (string)modVersionField.GetValue(null) == "1.0.0");
+
+        gameVersionProp.SetValue(null, "0.114.0");
+
+        var recordSchemaField = stitchType.GetField("RecordSchema",
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        int recordSchema = (int)recordSchemaField.GetValue(null);
+        Check("record schema is 1", recordSchema == 1, recordSchema.ToString());
+
+        string schemaRunSeed = "SCHEMARUN0001";
+        void WriteRunRecord(int schema, string modVersion, string gameVersion, bool? replayTrusted = null)
+        {
+            var record = new Dictionary<string, object?>
+            {
+                ["schema"] = schema,
+                ["mod_version"] = modVersion,
+                ["game_version"] = gameVersion,
+                ["run_seed"] = schemaRunSeed,
+                ["start_time"] = 0L,
+                ["act1"] = schemaRunSeed,
+                ["act2"] = s2,
+                ["act3"] = s3
+            };
+            if (replayTrusted.HasValue)
+            {
+                record["replay_trusted"] = replayTrusted.Value;
+            }
+
+            File.WriteAllText(active1Path, JsonSerializer.Serialize(record));
+            Array.Clear((string[])activeField.GetValue(null), 0, 3);
+        }
+
+        var schemaRun = FakeRun(schemaRunSeed, true);
+
+        // A record without a schema is not 1.0.0's format: refuse it.
+        WriteRunRecord(0, "1.0.0", "0.114.0");
+        adopt.Invoke(null, new object[] { schemaRunSeed, 0L, true });
+        Check("a record without a schema is refused",
+            !(bool)tryText.Invoke(null, new object[] { schemaRun, 2, null }));
+        Check("a schema-less record is reported to the panel",
+            ((string)recordIssueProp.GetValue(null)).Length > 0);
+
+        WriteRunRecord(99, "1.0.0", "0.114.0");
+        adopt.Invoke(null, new object[] { schemaRunSeed, 0L, true });
+        Check("a record from a newer schema is refused",
+            !(bool)tryText.Invoke(null, new object[] { schemaRun, 2, null }));
+        Check("a refused record is reported to the panel",
+            ((string)recordIssueProp.GetValue(null)).Length > 0);
+
+        WriteRunRecord(recordSchema, "2.0.0", "0.114.0");
+        adopt.Invoke(null, new object[] { schemaRunSeed, 0L, true });
+        Check("a record from a different mod major/minor is refused",
+            !(bool)tryText.Invoke(null, new object[] { schemaRun, 2, null }));
+
+        WriteRunRecord(recordSchema, "1.0.0", "0.115.0");
+        adopt.Invoke(null, new object[] { schemaRunSeed, 0L, true });
+        Check("a record from a different game minor is refused",
+            !(bool)tryText.Invoke(null, new object[] { schemaRun, 2, null }));
+
+        WriteRunRecord(recordSchema, "1.0.0", "0.114.0");
+        adopt.Invoke(null, new object[] { schemaRunSeed, 0L, true });
+        Check("a matching schema/version record is accepted",
+            (bool)tryText.Invoke(null, new object[] { schemaRun, 2, null }));
+        Check("accepting the record clears the visible issue",
+            ((string)recordIssueProp.GetValue(null)).Length == 0);
+
+        // Loading a vanilla custom save with no matching active_run file must
+        // drop any prior in-memory ownership and refused-record issue.
+        WriteRunRecord(99, "1.0.0", "0.114.0");
+        adopt.Invoke(null, new object[] { schemaRunSeed, 0L, true });
+        Check("refused record sets RecordIssue before loading vanilla save",
+            ((string)recordIssueProp.GetValue(null)).Length > 0);
+        adopt.Invoke(null, new object[] { "UNMATCHED001", 0L, true });
+        Check("loading an unmatched save clears RecordIssue",
+            ((string)recordIssueProp.GetValue(null)).Length == 0);
+        Check("loading an unmatched save clears prior active seeds",
+            !(bool)tryText.Invoke(null, new object[] { schemaRun, 2, null }));
+
+        // ---- 4d. A failed self-check keeps rooms and root seed vanilla ----
+        var replayType = mod.GetType("StitchtheSpire2.Core.ActRoomReplay");
+        var setTrusted = replayType.GetMethod("SetTrustedForTest",
+            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        var trustedProp = replayType.GetProperty("Trusted",
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        var tryInstall = replayType.GetMethod("TryInstall",
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+
+        setTrusted.Invoke(null, new object[] { false, "unit-test" });
+        Check("a failed self-check marks replay untrusted", !(bool)trustedProp.GetValue(null));
+
+        var mapOnlyRun = FakeRun(s1, true);
+        setDraft.Invoke(null, new object[] { 1, s2 });
+        setDraft.Invoke(null, new object[] { 2, s3 });
+        Check("a map-only run is still armed", (bool)beginRun.Invoke(null, new object[] { mapOnlyRun }));
+        Check("a new run starts with a trusted replay verdict", (bool)trustedProp.GetValue(null));
+
+        // The self-check runs after the run is armed, so a failure at that point
+        // must keep the run map-only even though BeginRun reset the verdict.
+        setTrusted.Invoke(null, new object[] { false, "unit-test" });
+        Check("a failed self-check keeps the root seed on the run seed",
+            !(bool)applyRoot.Invoke(null, new object[] { mapOnlyRun, 1 }) &&
+            mapOnlyRun.Rng.Seed == new RunRngSet(s1).Seed);
+        object[] installArgs = { mapOnlyRun, 1, s2, "" };
+        Check("a failed self-check refuses to install rooms",
+            !(bool)tryInstall.Invoke(null, installArgs) &&
+            ((string)installArgs[3]).Length > 0);
+
+        // Ending that run, continuing another save, or switching profiles must
+        // clear the stale untrusted verdict from memory.
+        onEnded.Invoke(null, new object[] { false, false, mapOnlyRun });
+        Check("ending a map-only run resets replay trust", (bool)trustedProp.GetValue(null));
+
+        setTrusted.Invoke(null, new object[] { false, "unit-test" });
+        WriteRunRecord(recordSchema, "1.0.0", "0.114.0");
+        adopt.Invoke(null, new object[] { schemaRunSeed, 0L, true });
+        Check("adopting a valid save resets replay trust", (bool)trustedProp.GetValue(null));
+
+        // A record written after a failed self-check must keep that verdict:
+        // Continue stays map-only instead of trusting a replay already proved wrong.
+        setTrusted.Invoke(null, new object[] { true, "" });
+        WriteRunRecord(recordSchema, "1.0.0", "0.114.0", replayTrusted: false);
+        adopt.Invoke(null, new object[] { schemaRunSeed, 0L, true });
+        Check("a record saved after a failed self-check stays untrusted",
+            !(bool)trustedProp.GetValue(null));
+        Check("an untrusted record still arms the run for map-only stitching",
+            (bool)tryText.Invoke(null, new object[] { schemaRun, 2, null }));
+        setTrusted.Invoke(null, new object[] { true, "" });
+
+        WriteRunRecord(99, "1.0.0", "0.114.0");
+        adopt.Invoke(null, new object[] { schemaRunSeed, 0L, true });
+        Check("refused record populates RecordIssue before abandon",
+            ((string)recordIssueProp.GetValue(null)).Length > 0);
+        setTrusted.Invoke(null, new object[] { false, "unit-test" });
+        onSavedAbandoned.Invoke(null, null);
+        Check("abandoning saved run clears RecordIssue",
+            ((string)recordIssueProp.GetValue(null)).Length == 0);
+        Check("abandoning saved run resets replay trust", (bool)trustedProp.GetValue(null));
+
+        // Re-arm a profile-1 record for section 5 ("leaves the active record alone").
+        setDraft.Invoke(null, new object[] { 1, s2 });
+        setDraft.Invoke(null, new object[] { 2, s3 });
+        Check("profile 1 run re-armed after abandon check",
+            (bool)beginRun.Invoke(null, new object[] { custom }));
+
+        // The record carries the replay verdict so Continue can restore it.
+        var refreshRecord = stitchType.GetMethod("RefreshActiveRecord",
+            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        JsonElement trustedRecord = ReadJson(active1Path);
+        Check("the active-run record carries replay trust",
+            trustedRecord.TryGetProperty("replay_trusted", out JsonElement trustedField) &&
+            trustedField.ValueKind == JsonValueKind.True);
+
+        setTrusted.Invoke(null, new object[] { false, "unit-test" });
+        refreshRecord.Invoke(null, null);
+        JsonElement untrustedRecord = ReadJson(active1Path);
+        Check("a failed self-check is persisted to the active-run record",
+            untrustedRecord.TryGetProperty("replay_trusted", out JsonElement untrustedField) &&
+            untrustedField.ValueKind == JsonValueKind.False);
+
+        setTrusted.Invoke(null, new object[] { true, "" });
+        Check("replay is trusted again for later checks", (bool)trustedProp.GetValue(null));
+
+        // ---- 4e. The mod's own UI strings follow the game language ----
+        var l10nType = mod.GetType("StitchtheSpire2.Core.L10n");
+        var setLanguage = l10nType.GetMethod("SetLanguageOverrideForTest",
+            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        var actLabel = l10nType.GetMethod("ActLabel",
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        var placeholder = l10nType.GetMethod("Placeholder",
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+
+        setLanguage.Invoke(null, new object[] { "eng" });
+        Check("English act label",
+            (string)actLabel.Invoke(null, new object[] { 0 }) == "ACT1");
+        Check("English placeholders",
+            (string)placeholder.Invoke(null, new object[] { 1 }) == "Optional");
+
+        setLanguage.Invoke(null, new object[] { "zhs" });
+        Check("Simplified Chinese act label",
+            (string)actLabel.Invoke(null, new object[] { 0 }) == "第1幕");
+        Check("Simplified Chinese placeholders",
+            (string)placeholder.Invoke(null, new object[] { 1 }) == "可选");
+
+        setLanguage.Invoke(null, new object[] { "zht" });
+        Check("Traditional Chinese placeholders",
+            (string)placeholder.Invoke(null, new object[] { 1 }) == "可選");
+
+        setLanguage.Invoke(null, new object[] { null });
+
+        // ---- 5. Non-custom and collapsed runs stay vanilla ----
+        var normal = FakeRun(s1, false);
+        Check("normal run is not armed", !(bool)beginRun.Invoke(null, new object[] { normal }));
+        object[] normalArgs = { normal, 1, null };
+        Check("normal run is ignored", !(bool)tryText.Invoke(null, normalArgs));
+        Check("normal run leaves the active record alone", File.Exists(active1Path));
+
+        setExpanded.Invoke(null, new object[] { false });
+        var collapsed = FakeRun("COLLAPSED001", true);
+        Check("collapsed run is not armed", !(bool)beginRun.Invoke(null, new object[] { collapsed }));
+        object[] collapsedArgs = { collapsed, 1, null };
+        Check("collapsed run act 2 ignored", !(bool)tryText.Invoke(null, collapsedArgs));
+        Check("collapsed run keeps the draft text",
+            ((string[])draftField.GetValue(null))[1] == s2);
+        Check("collapsed run leaves the active record alone", File.Exists(active1Path));
+        Check("PanelExpanded off", !(bool)panelExpanded.GetValue(null));
+        setExpanded.Invoke(null, new object[] { true });
+
+        // ---- 6. Only victory/abandon removes that profile's active record ----
+        var ended = FakeRun(s1, true);
+        Check("run for the end test is armed", (bool)beginRun.Invoke(null, new object[] { ended }));
+        Check("active record exists while the run is alive", File.Exists(active1Path));
+
+        // Ordinary death: the record is left on disk, in-memory ownership ends.
+        onEnded.Invoke(null, new object[] { false, false, ended });
+        Check("ordinary death leaves the active record", File.Exists(active1Path));
+
+        // Voluntary abandon: the record is removed.
+        Check("run re-armed after death", (bool)beginRun.Invoke(null, new object[] { ended }));
+        onEnded.Invoke(null, new object[] { false, true, ended });
+        Check("abandon removes the active record", !File.Exists(active1Path));
+
+        // Victory: the record is removed.
+        Check("run re-armed after abandon", (bool)beginRun.Invoke(null, new object[] { ended }));
+        onEnded.Invoke(null, new object[] { true, false, ended });
+        Check("victory removes the active record", !File.Exists(active1Path));
+
+        // Ending save 2 must not remove save 1's record.
+        Check("profile 1 run re-armed", (bool)beginRun.Invoke(null, new object[] { ended }));
+        Check("profile 1 record exists again", File.Exists(active1Path));
+        profileOverride.SetValue(null, 2);
+        setDraft.Invoke(null, new object[] { 1, p2act2 });
+        setDraft.Invoke(null, new object[] { 2, p2act3 });
+        var p2Ended = FakeRun(p2seed, true);
+        Check("profile 2 run for the end test is armed",
+            (bool)beginRun.Invoke(null, new object[] { p2Ended }));
+        Check("profile 2 record exists", File.Exists(active2Path));
+        onEnded.Invoke(null, new object[] { true, false, p2Ended });
+        Check("profile 2 victory removes only its own record", !File.Exists(active2Path));
+        Check("profile 1 record survives profile 2 victory", File.Exists(active1Path));
+        profileOverride.SetValue(null, 1);
+
+        // ---- 6b. Main-menu abandon of a saved run (OnEnded never runs) ----
+        Check("profile 1 record is present before main-menu abandon", File.Exists(active1Path));
+        onSavedAbandoned.Invoke(null, null);
+        Check("main-menu abandon removes active_run1.json", !File.Exists(active1Path));
+
+        // ---- 7. Explicit clear (the exit hook's action) ----
+        setDraft.Invoke(null, new object[] { 0, s1 });
+        setDraft.Invoke(null, new object[] { 1, s2 });
+        setDraft.Invoke(null, new object[] { 2, s3 });
+        clearDraft.Invoke(null, null);
+        draft = ReadJson(draftPath);
+        Check("clear empties the mirror", StringProp(draft, "act1") == "" &&
+            StringProp(draft, "act2") == "" && StringProp(draft, "act3") == "");
+
+        // ---- 7b. A late TextChanged during teardown cannot refill the file ----
+        setDraft.Invoke(null, new object[] { 0, s1 });
+        setDraft.Invoke(null, new object[] { 1, s2 });
+        setDraft.Invoke(null, new object[] { 2, s3 });
+        clearForExit.Invoke(null, null);
+        setDraft.Invoke(null, new object[] { 1, "LATECHANGE" });
+        draft = ReadJson(draftPath);
+        Check("exit clear ignores late field changes", StringProp(draft, "act2") == "",
+            StringProp(draft, "act2"));
+        Check("in-memory draft stays empty after exit", drafts[2] == "", drafts[2]);
+        loadPersisted.Invoke(null, null);
+
+        // ---- 7c. Ownership guard and the singleplayer-only multiplayer gate ----
+        setDraft.Invoke(null, new object[] { 1, s2 });
+        setDraft.Invoke(null, new object[] { 2, s3 });
+        var owner = FakeRun("OWNERRUN0001", true);
+        Check("owner run is armed", (bool)beginRun.Invoke(null, new object[] { owner }));
+        Check("owner record exists", File.Exists(active1Path));
+
+        // A run the mod did not arm must not delete the armed record.
+        var stranger = FakeRun("STRANGERRUN1", true);
+        onEnded.Invoke(null, new object[] { true, false, stranger });
+        Check("unowned run end leaves the owner record", File.Exists(active1Path));
+
+        // A multiplayer run clears in-memory ownership but leaves the file alone.
+        Check("owner run re-armed", (bool)beginRun.Invoke(null, new object[] { owner }));
+        onMultiplayerStarted.Invoke(null, null);
+        object[] mpArgs = { owner, 1, null };
+        Check("multiplayer start clears stitching", !(bool)tryText.Invoke(null, mpArgs));
+        Check("multiplayer start leaves the owner record", File.Exists(active1Path));
+
+        // The owner's own victory still removes it.
+        Check("owner run re-armed after multiplayer",
+            (bool)beginRun.Invoke(null, new object[] { owner }));
+        onEnded.Invoke(null, new object[] { true, false, owner });
+        Check("owner victory removes its record", !File.Exists(active1Path));
+
+        // ---- 8. The hook catalog binds every seam the mod relies on ----
+        var harmony = new Harmony("com.chop.stitchthespire2.verify");
+        try
+        {
+            // Install through the mod's own component installer, so this test
+            // exercises exactly the path ModEntry.Initialize() uses.
+            var modEntry = mod.GetType("StitchtheSpire2.ModEntry");
+            var installHooks = modEntry.GetMethod("InstallHooks",
+                BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            Check("ModEntry.InstallHooks found", installHooks != null);
+            installHooks.Invoke(null, new object[] { harmony });
+
+            var setUp = typeof(RunManager).GetMethod("SetUpNewSingleplayer");
+            Check("SetUpNewSingleplayer patch bound", setUp != null &&
+                (Harmony.GetPatchInfo(setUp)?.Postfixes.Count ?? 0) == 1);
+
+            var setUpMp = typeof(RunManager).GetMethod("SetUpNewMultiplayer");
+            Check("SetUpNewMultiplayer patch bound", setUpMp != null &&
+                (Harmony.GetPatchInfo(setUpMp)?.Postfixes.Count ?? 0) == 1);
+
+            var lobbyBegin = AccessTools.Method(typeof(StartRunLobby), "BeginRunForAllPlayersIfAllReady");
+            Check("StartRunLobby.BeginRunForAllPlayersIfAllReady patch bound", lobbyBegin != null &&
+                (Harmony.GetPatchInfo(lobbyBegin)?.Prefixes.Count ?? 0) == 1);
+
+            var runEnded = typeof(RunManager).GetMethod("OnEnded");
+            Check("OnEnded patch bound", runEnded != null &&
+                (Harmony.GetPatchInfo(runEnded)?.Postfixes.Count ?? 0) == 1);
+
+            var switchProfile = typeof(SaveManager).GetMethod("SwitchProfileId");
+            Check("SwitchProfileId patch bound", switchProfile != null &&
+                (Harmony.GetPatchInfo(switchProfile)?.Prefixes.Count ?? 0) == 1);
+
+            var initProfile = typeof(SaveManager).GetMethod("InitProfileId");
+            Check("InitProfileId patch bound", initProfile != null &&
+                (Harmony.GetPatchInfo(initProfile)?.Postfixes.Count ?? 0) == 1);
+
+            var mainMenuAbandon = typeof(NMainMenu).GetMethod("AbandonRun");
+            Check("NMainMenu.AbandonRun patch bound", mainMenuAbandon != null &&
+                (Harmony.GetPatchInfo(mainMenuAbandon)?.Postfixes.Count ?? 0) == 1);
+
+            var loadRun = typeof(RunManager).GetMethod("InitializeSavedRun",
+                BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+            Check("InitializeSavedRun patch bound", loadRun != null &&
+                (Harmony.GetPatchInfo(loadRun)?.Postfixes.Count ?? 0) == 1);
+
+            var setAct = typeof(RunManager).GetMethod("SetActInternal",
+                BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+            Check("SetActInternal patch bound", setAct != null &&
+                (Harmony.GetPatchInfo(setAct)?.Prefixes.Count ?? 0) == 1);
+
+            var mapCtor = typeof(MegaCrit.Sts2.Core.Map.StandardActMap).GetConstructors()
+                .FirstOrDefault(c => c.GetParameters().Length == 7 &&
+                    c.GetParameters()[0].ParameterType.FullName == "MegaCrit.Sts2.Core.Random.Rng");
+            Check("StandardActMap ctor patch bound", mapCtor != null &&
+                (Harmony.GetPatchInfo(mapCtor)?.Prefixes.Count ?? 0) == 1);
+
+            // The UI components patch the Custom Run screen too; the installer
+            // above has already bound them, so only the resulting counts matter.
+            var ready = AccessTools.Method(typeof(NCustomRunScreen), "_Ready");
+            Check("NCustomRunScreen._Ready patch bound", ready != null &&
+                (Harmony.GetPatchInfo(ready)?.Postfixes.Count ?? 0) == 1);
+
+            var sp = AccessTools.Method(typeof(NCustomRunScreen), "InitializeSingleplayer");
+            Check("NCustomRunScreen.InitializeSingleplayer patch bound", sp != null &&
+                (Harmony.GetPatchInfo(sp)?.Postfixes.Count ?? 0) == 1);
+
+            var mp = AccessTools.Method(typeof(NCustomRunScreen), "InitializeMultiplayerAsHost");
+            Check("NCustomRunScreen.InitializeMultiplayerAsHost patch bound", mp != null &&
+                (Harmony.GetPatchInfo(mp)?.Postfixes.Count ?? 0) == 1);
+
+            var mpClient = AccessTools.Method(typeof(NCustomRunScreen), "InitializeMultiplayerAsClient");
+            Check("NCustomRunScreen.InitializeMultiplayerAsClient found", mpClient != null);
+            if (mpClient != null)
+            {
+                Check("NCustomRunScreen.InitializeMultiplayerAsClient patch bound",
+                    (Harmony.GetPatchInfo(mpClient)?.Postfixes.Count ?? 0) == 1);
+            }
+
+            var focus = AccessTools.Method(typeof(NCustomRunScreen), "UpdateGameModeDropdownOptionsAndVisibility");
+            Check("NCustomRunScreen.UpdateGameModeDropdownOptionsAndVisibility found", focus != null);
+            if (focus != null)
+            {
+                Check("NCustomRunScreen.UpdateGameModeDropdownOptionsAndVisibility patch bound",
+                    (Harmony.GetPatchInfo(focus)?.Postfixes.Count ?? 0) == 1);
+            }
+
+            var runReady = AccessTools.Method(typeof(NRun), "_Ready");
+            Check("NRun._Ready found", runReady != null);
+            if (runReady != null)
+            {
+                Check("NRun._Ready patch bound",
+                    (Harmony.GetPatchInfo(runReady)?.Postfixes.Count ?? 0) == 1);
+            }
+
+            var quit = AccessTools.Method(typeof(NGame), nameof(NGame.Quit));
+            Check("NGame.Quit found", quit != null);
+            if (quit != null)
+            {
+                Check("NGame.Quit prefix bound",
+                    (Harmony.GetPatchInfo(quit)?.Prefixes.Count ?? 0) == 1);
+            }
+        }
+        catch (Exception e)
+        {
+            Check("hook installation", false, e.Message);
+        }
+
+        // ---- 9. The 1.0 startup guard accepts a fully patched install ----
+        var buildRequirements = mod.GetType("StitchtheSpire2.ModEntry")
+            .GetMethod("BuildRequirements", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        var evaluatePatches = modHealthType.GetMethod("EvaluatePatches",
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        var healthState = modHealthType.GetProperty("State",
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        var healthReset = modHealthType.GetMethod("ResetForTest",
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+
+        object requirements = buildRequirements.Invoke(null, null);
+        evaluatePatches.Invoke(null, new object[] { requirements });
+        Check("1.0 guard accepts a fully patched install",
+            healthState.GetValue(null).ToString() == "Ok",
+            healthState.GetValue(null).ToString());
+
+        // A required requirement whose patch is not attached must disable the mod.
+        var requirementType = mod.GetType("StitchtheSpire2.Core.PatchRequirement");
+        var requirementListType = typeof(List<>).MakeGenericType(requirementType);
+        var fakeRequirements = (IList)Activator.CreateInstance(requirementListType);
+        var requirementCtor = requirementType.GetConstructors()[0];
+        var wrongPatch = mod.GetType("StitchtheSpire2.Hooks.MapSeedHook");
+        fakeRequirements.Add(requirementCtor.Invoke(new object[]
+        {
+            "fake required patch",
+            typeof(RunManager).GetMethod("OnEnded"),
+            wrongPatch,
+            true
+        }));
+        evaluatePatches.Invoke(null, new object[] { fakeRequirements });
+        Check("1.0 guard disables on a missing required patch",
+            healthState.GetValue(null).ToString() == "Disabled",
+            healthState.GetValue(null).ToString());
+        healthReset.Invoke(null, null);
+
+        // ---- 10. Reflection field checks in the startup guard ----
+        var buildFieldRequirements = mod.GetType("StitchtheSpire2.ModEntry")
+            .GetMethod("BuildFieldRequirements", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        var evaluateFields = modHealthType.GetMethod("EvaluateFields",
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        object fieldRequirements = buildFieldRequirements.Invoke(null, null);
+        evaluateFields.Invoke(null, new object[] { fieldRequirements });
+        Check("1.0 guard accepts live reflected fields",
+            healthState.GetValue(null).ToString() == "Ok",
+            healthState.GetValue(null).ToString());
+
+        var fieldRequirementType = mod.GetType("StitchtheSpire2.Core.FieldRequirement");
+        var fieldListType = typeof(List<>).MakeGenericType(fieldRequirementType);
+        var fieldCtor = fieldRequirementType.GetConstructors()[0];
+
+        var missingCriticalFields = (IList)Activator.CreateInstance(fieldListType);
+        missingCriticalFields.Add(fieldCtor.Invoke(new object[]
+        {
+            "missing critical field",
+            null,
+            typeof(ulong),
+            true
+        }));
+        evaluateFields.Invoke(null, new object[] { missingCriticalFields });
+        Check("1.0 guard disables on a missing critical field",
+            healthState.GetValue(null).ToString() == "Disabled",
+            healthState.GetValue(null).ToString());
+        healthReset.Invoke(null, null);
+
+        var missingOptionalFields = (IList)Activator.CreateInstance(fieldListType);
+        missingOptionalFields.Add(fieldCtor.Invoke(new object[]
+        {
+            "missing optional field",
+            null,
+            typeof(long),
+            false
+        }));
+        evaluateFields.Invoke(null, new object[] { missingOptionalFields });
+        Check("1.0 guard degrades on a missing optional field",
+            healthState.GetValue(null).ToString() == "Degraded",
+            healthState.GetValue(null).ToString());
+        healthReset.Invoke(null, null);
+
+
+        // ---- 11. A disabled mod refuses to stitch anything ----
+        var setEnabled = stitchType.GetMethod("SetEnabled",
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        setDraft.Invoke(null, new object[] { 1, s2 });
+        setDraft.Invoke(null, new object[] { 2, s3 });
+        setEnabled.Invoke(null, new object[] { false });
+        Check("a disabled mod refuses a new run",
+            !(bool)beginRun.Invoke(null, new object[] { FakeRun("DISABLED0001", true) }));
+        setEnabled.Invoke(null, new object[] { true });
+
+        // A runtime disable must reach the UI, not only the log.
+        bool healthChanged = false;
+        Action healthHandler = () => healthChanged = true;
+        var changedEvent = modHealthType.GetEvent("Changed",
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        changedEvent.AddEventHandler(null, healthHandler);
+        modHealthType.GetMethod("Disable",
+                BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)
+            .Invoke(null, new object[] { "unit-test disable" });
+        changedEvent.RemoveEventHandler(null, healthHandler);
+        Check("disabling the mod notifies the UI",
+            healthChanged && healthState.GetValue(null).ToString() == "Disabled");
+        healthReset.Invoke(null, null);
+
+        // ---- 12. The release manifest matches the code ----
+        Check("assembly version is 1.0.0.0",
+            mod.GetName().Version?.ToString() == "1.0.0.0",
+            mod.GetName().Version?.ToString() ?? "<null>");
+        Check("assembly-derived mod version matches the assembly version",
+            (string)modVersionField.GetValue(null) == mod.GetName().Version?.ToString(3),
+            (string)modVersionField.GetValue(null));
+
+        var manifestJson = ReadJson(FindManifest());
+        Check("manifest version matches the assembly",
+            StringProp(manifestJson, "version") == (string)modVersionField.GetValue(null),
+            StringProp(manifestJson, "version"));
+        Check("manifest no longer calls itself an early prototype",
+            !StringProp(manifestJson, "description").ToLowerInvariant().Contains("early prototype"));
+        Check("manifest still declares the tested game version",
+            StringProp(manifestJson, "min_game_version") == "0.114.0",
+            StringProp(manifestJson, "min_game_version"));
+
+        try { Directory.Delete(dataDir, recursive: true); } catch { }
+
+        Console.WriteLine(_failures == 0 ? "ALL CHECKS PASSED" : $"{_failures} CHECK(S) FAILED");
+        Environment.ExitCode = _failures == 0 ? 0 : 1;
+    }
+}

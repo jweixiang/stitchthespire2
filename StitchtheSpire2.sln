@@ -1,0 +1,27 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "StitchtheSpire2", "StitchtheSpire2.csproj", "{842CD1E3-1303-481F-BD9B-8CD21DF950A6}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "verify", "tests\Verify\verify.csproj", "{355332C9-52E8-4349-9BF6-EBEDFC7099ED}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{842CD1E3-1303-481F-BD9B-8CD21DF950A6}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{842CD1E3-1303-481F-BD9B-8CD21DF950A6}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{842CD1E3-1303-481F-BD9B-8CD21DF950A6}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{842CD1E3-1303-481F-BD9B-8CD21DF950A6}.Release|Any CPU.Build.0 = Release|Any CPU
+		{355332C9-52E8-4349-9BF6-EBEDFC7099ED}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{355332C9-52E8-4349-9BF6-EBEDFC7099ED}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{355332C9-52E8-4349-9BF6-EBEDFC7099ED}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{355332C9-52E8-4349-9BF6-EBEDFC7099ED}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+EndGlobal

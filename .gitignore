@@ -1,0 +1,20 @@
+# Build output
+bin/
+obj/
+.vs/
+*.user
+*.tmp
+
+# Local tooling and scratch output
+.tools/
+
+# Release artifacts (publish them as GitHub Release assets, not in the repo)
+dist/
+
+# Local-only reference material. Do not publish:
+#   archive/      decompiled game code (copyrighted)
+#   tests/logs/   acceptance logs (contain the tester's Steam account id)
+#   tests/Probes/ one-off reverse-engineering experiments with local paths
+archive/
+tests/logs/
+tests/Probes/

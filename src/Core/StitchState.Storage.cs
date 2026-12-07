@@ -1,0 +1,306 @@
+using System;
+using System.IO;
+using System.Text.Json;
+using Godot;
+using MegaCrit.Sts2.Core.Saves;
+
+namespace StitchtheSpire2.Core;
+
+/// <summary>
+/// The file side of <see cref="StitchState"/>: account-scoped paths, the
+/// session mirror, the per-profile active-run record and the settings file.
+///
+/// Split out so the run/act logic stays readable; both halves are the same
+/// class.
+/// </summary>
+internal static partial class StitchState
+{
+    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
+
+    /// <summary>Save profile number, updated when the game initializes/switches profiles.</summary>
+    private static int _profileId = 1;
+
+    /// <summary>Test hook: lets the offline harness avoid Godot's user-data directory.</summary>
+    internal static string? DataDirectoryOverride { get; set; }
+
+    /// <summary>Test hook: chooses the save/profile number without touching SaveManager.</summary>
+    internal static int? ProfileIdOverride { get; set; }
+
+    private static string? _resolvedDir;
+
+    /// <summary>
+    /// Files live per Steam account and inside the game's own "modded"
+    /// namespace:
+    ///
+    ///   user://&lt;platform&gt;/&lt;account&gt;/modded/StitchtheSpire2/
+    ///
+    /// This keeps two accounts on the same PC from sharing seed files.
+    /// </summary>
+    private static string Dir
+    {
+        get
+        {
+            if (DataDirectoryOverride != null)
+            {
+                return DataDirectoryOverride;
+            }
+
+            return _resolvedDir ??= ResolveDirectory();
+        }
+    }
+
+    private static string ResolveDirectory()
+    {
+        try
+        {
+            string scoped = UserDataPathProvider.GetAccountScopedBasePath("modded/StitchtheSpire2");
+            string global = ProjectSettings.GlobalizePath(scoped);
+            if (!string.IsNullOrEmpty(global))
+            {
+                return global;
+            }
+        }
+        catch (Exception e)
+        {
+            Warn($"[StitchtheSpire2] could not resolve the account-scoped data directory: {e.Message}");
+        }
+
+        return Path.Combine(OS.GetUserDataDir(), "StitchtheSpire2");
+    }
+
+    private static string DraftPath => Path.Combine(Dir, "run_seeds.json");
+    private static string SettingsPath => Path.Combine(Dir, "settings.json");
+
+    /// <summary>
+    /// The active-run record follows the save profile: save/profile 1 uses
+    /// active_run1.json, profile 2 active_run2.json, and so on. Starting a run
+    /// in another profile can therefore never overwrite this profile's record.
+    /// </summary>
+    private static string ActiveRunPath => Path.Combine(Dir, $"active_run{CurrentProfileId()}.json");
+
+    private static int CurrentProfileId() => ProfileIdOverride ?? _profileId;
+
+    /// <summary>
+    /// Startup: load the panel setting, then blank both the draft fields and
+    /// their mirror.
+    /// </summary>
+    public static void LoadPersisted()
+    {
+        _shuttingDown = false;
+        LoadSettings();
+        ClearDraft();
+    }
+
+    private static void LoadSettings()
+    {
+        try
+        {
+            if (!File.Exists(SettingsPath))
+            {
+                return;
+            }
+
+            using JsonDocument document = JsonDocument.Parse(File.ReadAllText(SettingsPath));
+            JsonElement root = document.RootElement;
+
+            // "panel_expanded" is the current key; "PanelExpanded" is what builds
+            // before the rename wrote, so an existing preference survives it.
+            if (TryReadBool(root, "panel_expanded", out bool expanded) ||
+                TryReadBool(root, "PanelExpanded", out expanded))
+            {
+                PanelExpanded = expanded;
+            }
+        }
+        catch
+        {
+            // A missing or unreadable settings file just keeps the default.
+        }
+    }
+
+    private static bool TryReadBool(JsonElement root, string name, out bool value)
+    {
+        value = false;
+        if (!root.TryGetProperty(name, out JsonElement element))
+        {
+            return false;
+        }
+
+        if (element.ValueKind != JsonValueKind.True && element.ValueKind != JsonValueKind.False)
+        {
+            return false;
+        }
+
+        value = element.GetBoolean();
+        return true;
+    }
+
+    public static void PersistSettings()
+    {
+        try
+        {
+            WriteJson(SettingsPath, new StitchSettingsFile { PanelExpanded = PanelExpanded });
+        }
+        catch (Exception e)
+        {
+            Warn($"[StitchtheSpire2] could not persist settings: {e.Message}");
+        }
+    }
+
+    private static void PersistDraft()
+    {
+        try
+        {
+            WriteJson(DraftPath, new StitchDraftFile
+            {
+                Act1 = DraftSeeds[0],
+                Act2 = DraftSeeds[1],
+                Act3 = DraftSeeds[2],
+                UpdatedAt = DateTimeOffset.Now.ToString("O")
+            });
+        }
+        catch (Exception e)
+        {
+            Warn($"[StitchtheSpire2] could not persist the seed mirror: {e.Message}");
+        }
+    }
+
+    private static void PersistActiveRun()
+    {
+        try
+        {
+            WriteJson(ActiveRunPath, new StitchActiveRunFile
+            {
+                Schema = RecordSchema,
+                ModVersion = ModHealth.ModVersion,
+                GameVersion = ModHealth.GameVersion,
+                RunSeed = _key,
+                StartTime = _startTime,
+                ReplayTrusted = ActRoomReplay.Trusted,
+                Act1 = ActiveSeeds[0],
+                Act2 = ActiveSeeds[1],
+                Act3 = ActiveSeeds[2]
+            });
+        }
+        catch (Exception e)
+        {
+            Warn($"[StitchtheSpire2] could not persist the active run seeds: {e.Message}");
+        }
+    }
+
+    /// <summary>Reads this profile's active_runN.json and checks it describes the loaded save.</summary>
+    private static StitchActiveRunFile? FindMatchingActiveRun(string key, long startTime)
+    {
+        StitchActiveRunFile? file = ReadActiveRunFile(ActiveRunPath);
+        return Matches(file, key, startTime) ? file : null;
+    }
+
+    private static bool Matches(StitchActiveRunFile? file, string key, long startTime)
+    {
+        if (file == null || file.RunSeed != key)
+        {
+            return false;
+        }
+        return file.StartTime == 0 || startTime == 0 || file.StartTime == startTime;
+    }
+
+    /// <summary>
+    /// A record is only adopted when it has this build's schema and was written
+    /// by this mod line and this game line. Anything else is refused rather
+    /// than guessed at.
+    /// </summary>
+    internal static bool TryValidateRecord(StitchActiveRunFile file, out string reason)
+    {
+        reason = "";
+        if (file.Schema != RecordSchema)
+        {
+            reason =
+                $"the record uses schema {file.Schema}, and this build requires {RecordSchema}";
+            return false;
+        }
+
+        if (!VersionTextsMatch(file.GameVersion, ModHealth.GameVersion))
+        {
+            reason =
+                $"the record was made on game v{file.GameVersion}, and this is v{ModHealth.GameVersion}";
+            return false;
+        }
+
+        if (!VersionTextsMatch(file.ModVersion, ModHealth.ModVersion))
+        {
+            reason =
+                $"the record was made by mod {file.ModVersion}, and this is {ModHealth.ModVersion}";
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Compares the major/minor part of two version strings. A missing value is
+    /// accepted (a game build whose version could not be read); a patch-level
+    /// difference is accepted too.
+    /// </summary>
+    private static bool VersionTextsMatch(string? stored, string? current)
+    {
+        if (string.IsNullOrWhiteSpace(stored) || string.IsNullOrWhiteSpace(current))
+        {
+            return true;
+        }
+
+        if (!ModHealth.TryParseVersion(stored, out int storedMajor, out int storedMinor, out _) ||
+            !ModHealth.TryParseVersion(current, out int currentMajor, out int currentMinor, out _))
+        {
+            return true;
+        }
+
+        return storedMajor == currentMajor && storedMinor == currentMinor;
+    }
+
+    private static StitchActiveRunFile? ReadActiveRunFile(string path)
+    {
+        try
+        {
+            if (!File.Exists(path))
+            {
+                return null;
+            }
+            return JsonSerializer.Deserialize<StitchActiveRunFile>(File.ReadAllText(path));
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static void WriteJson<T>(string path, T payload)
+    {
+        Directory.CreateDirectory(Dir);
+        string json = JsonSerializer.Serialize(payload, JsonOptions);
+
+        // Write next to the target first so a killed process cannot leave a
+        // half-written seed file behind.
+        string temp = path + ".tmp";
+        File.WriteAllText(temp, json);
+        File.Move(temp, path, overwrite: true);
+    }
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (Exception e)
+        {
+            Warn($"[StitchtheSpire2] could not delete {Path.GetFileName(path)}: {e.Message}");
+        }
+    }
+
+    private static void Warn(string message)
+    {
+        ModLog.Warn(message);
+    }
+}
