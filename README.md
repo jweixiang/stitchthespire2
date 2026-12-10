@@ -22,7 +22,9 @@ dormant. The expanded/collapsed state is remembered between sessions.
 While expanded, Act 1 keeps the normal Custom Run seed. Before Act 2 and Act 3
 start, the mod installs the rooms that a run with that act's seed generated for
 that act — events (in order), monster/elite encounters, boss, and Ancient —
-generates the map from the act seed, and reseeds the run/player RNG streams.
+generates the map from the act seed, installs that seed's relic queue (so the
+act's shops and relic rewards follow it instead of continuing the previous
+act's leftovers), and reseeds the run/player RNG streams.
 
 Normal runs are untouched. The panel is not attached to the main menu or
 Character Select, and `RunState.IsCustomGame` is checked before anything is
@@ -55,11 +57,36 @@ Streams are reseeded in place (`Rng.LoadFromSerializable(new Rng(base, name).ToS
 so existing references stay valid; players are reseeded with
 `Player.InitializeSeed(SEEDN)`.
 
+Shops and relic rewards do not roll relics; they draw from one queue, each
+player's `Player.RelicGrabBag`. Vanilla fills that queue once, at run start
+(`RunManager.InitializeNewRun`: the shared bag consumes its part of the
+`up_front` stream first, then each player's bag is filled in turn from the same
+stream). The bag holds one deque per relic rarity, each in a seed-determined
+order. The run then consumes it: relic rewards take from the front of a rarity's
+deque, shops from the back, and a taken relic is gone
+(`RelicFactory.PullNextRelicFromFront` / `PullNextRelicFromBack`).
+`PlayerRng.Shops` only picks the rarity of a shop slot, never the relic itself.
+
+So reseeding `PlayerRng.Shops` alone only moved the rarities an Act 2 shop
+rolled; the stock was still the next relics from the back of SEED1's queue, i.e.
+the continuation of Act 1's shop. A stitched act now replaces the whole queue: it
+takes the `RelicGrabBag` that the same `up_front` replay the rooms use
+reconstructs for the act's seed — the queue a run of that seed starts with — and
+then drops the relics this run already owns, has been offered, and has lost
+(which keeps vanilla's rule that a relic is not offered twice in a run). The
+act's shops then take from the back of seed N's deques and its relic rewards from
+the front: it deals what "Act 1 of seed N" deals, minus what this run has already
+consumed.
+
+A blank act after a stitched one repeats the same step with the run seed, so
+Act 3 gets the run seed's queue back (again minus what the run consumed) instead
+of selling what seed 2 left.
+
 The root seed (`RunRngSet.Seed`) is read-only, so it is switched through its
 backing field: to seed N on a stitched act, back to the run seed on an act that
 is not stitched, and re-applied after a save load (where `RunRngSet.FromSave`
 recomputes it from the run seed). That is what makes encounter monster line-ups,
-event outcomes and monster AI follow the act.
+event outcomes, monster AI, shop stock and relic rewards follow the act.
 
 ## 1.0 startup guard and failure behaviour
 
@@ -134,15 +161,20 @@ save profile, with the same unlocks):
 * map: identical to seed N's Act N map;
 * events and their order, monster/elite encounters, boss, and Ancient: identical
   to the `RoomSet` that run generated for Act N. This is a replay of the run-start
-  `UpFront` consumption (including the relic grab bags), not a fresh stream.
+  `UpFront` consumption (including the relic grab bags), not a fresh stream;
+* relic queue: the grab bag is replaced by the queue a run of seed N starts with,
+  so the act's shops and relic rewards draw from seed N. Relics the player already
+  owns, has already been offered, or has lost are skipped, so nothing is offered
+  twice in one run.
 
 The run's root seed (`RunRngSet.Seed`) is switched to seed N while the stitched
 act is active, so rolls the game derives directly from it — event outcomes, the
 monster line-up inside an encounter, and monster AI — follow seed N too. An act
 that is not stitched gets the run seed back, so it stays vanilla. What still
-differs from a real seed-N run is Act 1's own history: relic rewards,
-card-reward odds, and events skipped as already-seen. The shared-Ancient subset
-is replayed from seed N, not taken from SEED1.
+differs from a real seed-N run is Act 1's own history: relic rewards, card-reward
+odds, and events skipped as already-seen. The shared-Ancient subset is replayed
+from seed N, not taken from SEED1, and the run's own relic rewards in Act 1 still
+come from SEED1's queue.
 
 The relic-grab-bag pop only depends on the character's relic pool and the
 unlock state, and in this build every character's pool has the same rarity
@@ -179,7 +211,7 @@ or use the helper scripts:
 
 ```powershell
 ./scripts/build.ps1          # build
-./scripts/verify.ps1         # build + 167 offline checks
+./scripts/verify.ps1         # build + 179 offline checks
 ./scripts/package.ps1        # build + dist zip
 ```
 
@@ -196,7 +228,7 @@ src/
   UI/                  Custom Run seed box and top-right seed readout
 tests/
   Verify/              offline check suite
-docs/                  architecture, test matrix, Workshop copy
+docs/                  architecture, test matrix, Workshop copy, release notes
 scripts/               build / verify / package helpers
 ```
 
@@ -226,10 +258,11 @@ SEED3 as Act 3 loads. Leave the box collapsed for a normal Custom Run.
 ## Verification
 
 * `dotnet build StitchtheSpire2.csproj -c Release`: 0 warnings, 0 errors.
-* Offline checks: **167 checks, all PASS** (`./scripts/verify.ps1`). They load the built assembly next to
+* Offline checks: **179 checks, all PASS** (`./scripts/verify.ps1`). They load the built assembly next to
   the real game assemblies and compare the replay with the game's own
   `RunManager.GenerateRooms()` for every act (including the A10 second boss),
-  cover the seed-file lifecycle, record versioning, the saved replay verdict,
+  compare the replayed relic queue with a fresh run's bag and shop stock, cover
+  the seed-file lifecycle, record versioning, the saved replay verdict,
   the startup guard, the health notification, the localization table and every
   Harmony binding.
 * A three-act A10 run with ACT1/2/3 = 1/2/3 was checked against its run history:
@@ -237,14 +270,14 @@ SEED3 as Act 3 loads. Leave the box collapsed for a normal Custom Run.
   event pool matched the replayed seed pools, the startup self-check passed in
   game, and Act 3 stayed stitched across a restart + Continue. That run used
   console shortcuts to move quickly.
-* The full 1.0 test matrix (console-free three-act runs, Continue in Act 2 and
+* The full test matrix (console-free three-act runs, Continue in Act 2 and
   Act 3, death/abandon/victory, profile switching, low-unlock saves, other mods,
   1080p) is listed in [docs/TEST-MATRIX.md](docs/TEST-MATRIX.md). It is the
   remaining release gate: run it before calling this build final.
 
 Release notes are kept in the project's GitHub Releases.
 
-## Known limitations (v1.0.0)
+## Known limitations (v1.0.1)
 
 * **Multiplayer is intentionally unsupported.** A multiplayer Custom Run lobby
   shows the vanilla single-seed screen, multiplayer runs are never stitched, and
@@ -257,10 +290,12 @@ Release notes are kept in the project's GitHub Releases.
   where a never-stitched run would be. The act's rooms are unaffected (they were
   generated at run start); in-act rolls such as card rewards, some event outcomes
   and monster AI can differ from a truly vanilla run.
-* The mod replays the relic grab bags only to keep the generation stream aligned;
-  the live run's bags are still SEED1's, so relic rewards in Act 2/3 can differ
-  from a real seed-N run. The same goes for card-reward odds and for events that
-  were already seen in Act 1.
+* The relic queue is rebuilt per stitched act, so Act 2/3 shops and relic rewards
+  follow seed N. They still cannot match a real seed-N run exactly: that run's
+  Act 1 would have consumed part of the same queue, and the mod only knows what
+  this run consumed. Treasure chests are unaffected — they use the game's shared
+  relic bag, which keeps the run's own history. Act 1's relic rewards, card-reward
+  odds and already-seen events keep following Act 1.
 * Exact room matching assumes the same unlock state (profile progress): relic,
   event and encounter pools are unlock-filtered, and the grab-bag pop consumes
   the `up_front` stream, so a seed shared between profiles with different epoch
@@ -295,9 +330,14 @@ Release notes are kept in the project's GitHub Releases.
    the bag pops shifts every later draw. The log line
    `exact room replay did not match the live run` means the startup self-check
    failed and the run is map-only.
-5. `StitchState.TryGetActSeedText` rejects runs with `IsCustomGame == false`,
+5. If rooms stitch but a shop still sells the previous act's relics, look at
+   `RelicBagStitch`: it reflects `RelicGrabBag._deques` and `_originalRelics`, so
+   a game build that renames those fields degrades to "no relic queue stitch"
+   (the log's `health: degraded` line names the missing optional field) while
+   everything else keeps working.
+6. `StitchState.TryGetActSeedText` rejects runs with `IsCustomGame == false`,
    multiplayer runs, runs started with the panel collapsed, and every run when
    the startup guard disabled the mod; check the `health:` log line first.
-6. Seed files live under the account-scoped `modded` directory; a missing
+7. Seed files live under the account-scoped `modded` directory; a missing
    Continue stitch usually means the record was refused for a version reason
    (the log and the panel status line say which).

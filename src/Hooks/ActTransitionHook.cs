@@ -14,8 +14,8 @@ namespace StitchtheSpire2.Hooks;
 
 /// <summary>
 /// Act transition: install the target act's rooms as a real run of that act's
-/// seed would have generated them, then reseed the 12 run-level streams plus
-/// every player's stream set.
+/// seed would have generated them, install that seed's relic queue, then reseed
+/// the 12 run-level streams plus every player's stream set.
 /// Act 0 is skipped so Act 1 keeps the vanilla (seed 1) generation.
 ///
 /// Rooms are not generated from a per-act stream the way the map is: vanilla
@@ -23,6 +23,11 @@ namespace StitchtheSpire2.Hooks;
 /// consuming it for the relic grab bags. <see cref="ActRoomReplay"/> replays
 /// that exact consumption for the act's seed, so events, encounters, boss and
 /// Ancient match a real run of that seed instead of an unrelated fresh roll.
+///
+/// The relic grab bag is the same problem one layer down: shops and relic rewards
+/// pull from one run-long queue, so an act that only reseeds the Shops stream
+/// keeps selling the previous act's leftovers. <see cref="RelicBagStitch"/>
+/// installs the queue the replay captured for the act's seed.
 ///
 /// This stays a prefix on SetActInternal because the root seed must be switched
 /// before GenerateMap runs; the official BeforeActEntered hook fires after it.
@@ -94,6 +99,10 @@ internal sealed class ActTransitionHook : ModHook
             if (StitchState.ShouldRestoreRunStreams(actIndex))
             {
                 ReseedStreams(run, StitchState.RootSeedFor(run.Rng.StringSeed), run.Rng.StringSeed);
+
+                // The relic queue belongs to the same switch: a vanilla act that
+                // kept the previous act's seed leftovers would keep selling them.
+                InstallRelicQueue(run, actIndex, run.Rng.StringSeed);
             }
             return;
         }
@@ -101,7 +110,9 @@ internal sealed class ActTransitionHook : ModHook
         ModLog.Info($"[StitchtheSpire2] stitching act {actIndex + 1} from {actSeedText}");
         ActModel act = run.Acts[actIndex];
 
-        if (!ActRoomReplay.TryInstall(run, actIndex, actSeedText, out string replayReason))
+        bool roomsInstalled = ActRoomReplay.TryInstall(
+            run, actIndex, actSeedText, out string replayReason, out ActRoomReplayResult? replay);
+        if (!roomsInstalled || replay == null)
         {
             // A failed replay must not leave a half-stitched act behind: the map
             // still follows the act's seed, but rooms, run streams and the root
@@ -119,6 +130,40 @@ internal sealed class ActTransitionHook : ModHook
 
         ReseedStreams(run, StitchState.SeedHash(actIndex), StitchState.ActiveSeeds[actIndex]);
         StitchState.NoteStreamsReseeded();
+
+        InstallRelicQueue(run, actIndex, actSeedText, replay);
+    }
+
+    /// <summary>
+    /// Points the players' relic queues at the act's seed. <paramref name="replay"/>
+    /// is the one the room install already computed; the blank-act path computes
+    /// it for the run seed instead.
+    /// </summary>
+    private static void InstallRelicQueue(
+        RunState run,
+        int actIndex,
+        string seedText,
+        ActRoomReplayResult? replay = null)
+    {
+        replay ??= ActRoomReplay.TryCompute(run, actIndex, seedText);
+        if (replay == null)
+        {
+            ModLog.Warn(
+                $"[StitchtheSpire2] act {actIndex + 1}: no relic queue replay for {seedText}; " +
+                "shops and relic rewards keep the run's own history");
+            return;
+        }
+
+        int installed = RelicBagStitch.TryInstall(run, replay, out string reason);
+        if (installed < 0)
+        {
+            ModLog.Warn(
+                $"[StitchtheSpire2] act {actIndex + 1}: the relic queue stays on the run's " +
+                $"own history ({reason})");
+            return;
+        }
+
+        ModLog.Info($"[StitchtheSpire2] act {actIndex + 1} relic queue -> {seedText} ({installed} relics)");
     }
 
     private static void ReseedStreams(RunState run, ulong rootSeed, string seedText)

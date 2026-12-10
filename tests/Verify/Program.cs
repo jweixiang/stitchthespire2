@@ -8,6 +8,9 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Entities.Ascension;
+using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Entities.Relics;
+using MegaCrit.Sts2.Core.Factories;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Modding;
 using MegaCrit.Sts2.Core.Multiplayer.Game.Lobby;
@@ -164,7 +167,10 @@ class Program
         // vanilla run of that seed generated (this covers SetRooms/subset).
         var install = replayType?.GetMethod(
             "TryInstall",
-            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic,
+            null,
+            new[] { typeof(RunState), typeof(int), typeof(string), typeof(string).MakeByRefType() },
+            null);
         Check("ActRoomReplay.TryInstall exists", install != null);
         if (install != null)
         {
@@ -193,6 +199,175 @@ class Program
 
         // Do not leave this scratch run visible to the state tests below.
         SetField(RunManager.Instance, "<State>k__BackingField", null);
+    }
+
+    /// <summary>
+    /// The relic queue: shops pull from the back of a player's grab bag and relic
+    /// rewards from the front, and vanilla fills that one bag at run start. An act
+    /// that only reseeds PlayerRng.Shops therefore keeps selling the previous
+    /// act's leftovers, so a stitched act installs the bag the replay captured.
+    /// </summary>
+    static void RelicQueueChecks(Assembly mod, string s1, string s2)
+    {
+        var replayType = mod.GetType("StitchtheSpire2.Core.ActRoomReplay");
+        var stitchType = mod.GetType("StitchtheSpire2.Core.RelicBagStitch");
+        var resultType = mod.GetType("StitchtheSpire2.Core.ActRoomReplayResult");
+        Check("ActRoomReplayResult and RelicBagStitch exist", resultType != null && stitchType != null);
+        if (replayType == null || stitchType == null || resultType == null) return;
+
+        var tryCompute = replayType.GetMethod("TryCompute",
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        var installBags = stitchType.GetMethod("TryInstall",
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic,
+            null,
+            new[] { typeof(RunState), resultType, typeof(string).MakeByRefType() },
+            null);
+        Check("ActRoomReplay.TryCompute and RelicBagStitch.TryInstall exist",
+            tryCompute != null && installBags != null);
+        if (tryCompute == null || installBags == null) return;
+
+        RunState state = FreshRunWithBags(s1);
+        SetField(RunManager.Instance, "<State>k__BackingField", state);
+        SetField(RunManager.Instance, "<AscensionManager>k__BackingField",
+            new AscensionManager(GameMode.Standard, 0));
+
+        RunState reference = FreshRunWithBags(s2);
+        object act2 = tryCompute.Invoke(null, new object[] { state, 1, s2 });
+        var playerBags = act2?.GetType().GetProperty("PlayerBags")?.GetValue(act2);
+        RelicGrabBag replayed = (playerBags as System.Collections.IEnumerable)?
+            .Cast<RelicGrabBag>().FirstOrDefault();
+        Check("the replay captures the act's relic queue", replayed != null);
+        if (replayed == null) return;
+
+        string seed2Bag = BagSig(reference.Players[0].RelicGrabBag);
+        Check("the replayed relic queue matches a fresh run of that seed",
+            BagSig(replayed) == seed2Bag);
+
+        object?[] installArgs = { state, act2, "" };
+        int installed = (int)installBags.Invoke(null, installArgs);
+        Check("installing the act's replay also installs its relic queue", installed > 0,
+            "installed=" + installed + " reason=" + installArgs[2]);
+        Check("a stitched act's relic queue is that seed's, not the previous act's",
+            BagSig(state.Players[0].RelicGrabBag) == seed2Bag);
+
+        // The reported bug: the Act 2 shop sold the continuation of Act 1's
+        // queue. Its three slots must come from the act's seed instead.
+        state.Players[0].InitializeSeed(s2);
+        RunState shopReference = FreshRunWithBags(s2);
+        Check("a stitched act's shop stock matches a fresh run of that seed",
+            ShopSig(state.Players[0]) == ShopSig(shopReference.Players[0]));
+
+        // A blank act after a stitched one goes back to the run seed, queue included.
+        object act3 = tryCompute.Invoke(null, new object[] { state, 2, s1 })!;
+        installBags.Invoke(null, new object[] { state, act3, "" });
+        Check("a blank act after a stitched one restores the run seed's relic queue",
+            BagSig(state.Players[0].RelicGrabBag) == BagSig(FreshRunWithBags(s1).Players[0].RelicGrabBag));
+
+        // The installed queue keeps vanilla's never-offer-a-relic-twice rule:
+        // owned relics and relics already offered in this run are dropped.
+        string ownedId = FirstNonStackableId(reference);
+        string offeredId = FirstIdExcept(reference, ownedId);
+        AddOwnedRelic(state.Players[0], ownedId);
+        state.AppendToMapPointHistory(
+            MegaCrit.Sts2.Core.Map.MapPointType.Monster,
+            RoomType.Monster,
+            null);
+        state.CurrentMapPointHistoryEntry!.GetEntry(state.Players[0].NetId)
+            .RelicChoices.Add(new MegaCrit.Sts2.Core.Runs.History.ModelChoiceHistoryEntry(
+                ModelId.Deserialize(offeredId), false));
+
+        installBags.Invoke(null, new object[] { state, act2, "" });
+        string afterExclusions = BagSig(state.Players[0].RelicGrabBag);
+        Check("an owned relic is not reinstalled into the act's queue",
+            !BagContains(afterExclusions, ownedId));
+        Check("a relic already offered this run is not reinstalled",
+            !BagContains(afterExclusions, offeredId));
+        Check("everything else in the act's queue is unchanged",
+            afterExclusions == BagSigWithout(reference.Players[0].RelicGrabBag, ownedId, offeredId));
+
+        installBags.Invoke(null, new object[] { state, act2, "" });
+        Check("installing the relic queue twice is idempotent",
+            BagSig(state.Players[0].RelicGrabBag) == afterExclusions);
+
+        SetField(RunManager.Instance, "<State>k__BackingField", null);
+    }
+
+    static RunState FreshRunWithBags(string seed)
+    {
+        RunState run = RunState.CreateForTest(seed: seed, isCustomGame: true);
+        run.SharedRelicGrabBag.Populate(
+            ModelDb.RelicPool<SharedRelicPool>().GetUnlockedRelics(run.UnlockState),
+            run.Rng.UpFront);
+        foreach (var player in run.Players)
+        {
+            player.PopulateRelicGrabBagIfNecessary(run.Rng.UpFront);
+        }
+        return run;
+    }
+
+    static string BagSig(RelicGrabBag bag)
+    {
+        return string.Join(";", bag.ToSerializable().RelicIdLists
+            .OrderBy(pair => pair.Key)
+            .Select(pair => pair.Key + ":" + string.Join(",", pair.Value.Select(id => id.ToString()))));
+    }
+
+    static string BagSigWithout(RelicGrabBag bag, params string[] skip)
+    {
+        var skipped = new HashSet<string>(skip, StringComparer.Ordinal);
+        return string.Join(";", bag.ToSerializable().RelicIdLists
+            .OrderBy(pair => pair.Key)
+            .Select(pair => pair.Key + ":" + string.Join(",", pair.Value
+                .Select(id => id.ToString())
+                .Where(id => !skipped.Contains(id)))));
+    }
+
+    static bool BagContains(string sig, string id)
+    {
+        return sig.Split(',', ';', ':').Contains(id);
+    }
+
+    static string FirstNonStackableId(RunState run)
+    {
+        return run.Players[0].RelicGrabBag.ToSerializable().RelicIdLists.Values
+            .SelectMany(ids => ids)
+            .Select(id => ModelDb.GetByIdOrNull<RelicModel>(id))
+            .First(relic => relic != null && !relic.IsStackable)!
+            .Id.ToString();
+    }
+
+    static string FirstIdExcept(RunState run, string skip)
+    {
+        return run.Players[0].RelicGrabBag.ToSerializable().RelicIdLists.Values
+            .SelectMany(ids => ids)
+            .Select(id => id.ToString())
+            .First(id => id != skip);
+    }
+
+    /// <summary>Adds a relic to the player's inventory without touching the bag.</summary>
+    static void AddOwnedRelic(Player player, string id)
+    {
+        var relics = (System.Collections.IList)player.GetType()
+            .GetField("_relics", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(player)!;
+        relics.Add(ModelDb.GetByIdOrNull<RelicModel>(ModelId.Deserialize(id))!);
+    }
+
+    /// <summary>
+    /// The three relic slots a merchant would stock: two rarity rolls and the
+    /// fixed shop-rarity slot, then a pull from the back of the player's queue.
+    /// </summary>
+    static string ShopSig(Player player)
+    {
+        var rng = player.PlayerRng.Shops;
+        RelicRarity[] rarities =
+        {
+            RelicFactory.RollRarity(rng),
+            RelicFactory.RollRarity(rng),
+            RelicRarity.Shop
+        };
+        return string.Join("|", rarities.Select(rarity =>
+            RelicFactory.PullNextRelicFromBack(player, rarity, relic => relic.IsAllowedInShops).Id.ToString()));
     }
 
     /// <summary>
@@ -278,6 +453,7 @@ class Program
             "State", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)!;
         modStateProp.SetValue(null, Enum.Parse(modStateProp.PropertyType, "Initialized"));
         ReplayChecks(mod, s1, s2);
+        RelicQueueChecks(mod, s1, s2);
         var stitchType = mod.GetType("StitchtheSpire2.Core.StitchState");
 
         var dataOverride = stitchType.GetProperty("DataDirectoryOverride",
@@ -407,7 +583,7 @@ class Program
             schemaElement.GetInt32() == 1,
             runFile.TryGetProperty("schema", out JsonElement schemaProbe) ? schemaProbe.ToString() : "<missing>");
         Check("run record carries the mod version",
-            StringProp(runFile, "mod_version") == "1.0.0", StringProp(runFile, "mod_version"));
+            StringProp(runFile, "mod_version") == "1.0.1", StringProp(runFile, "mod_version"));
         Check("run record carries a game version field",
             runFile.TryGetProperty("game_version", out _));
 
@@ -613,8 +789,8 @@ class Program
         var modVersionField = modHealthType.GetField("ModVersion",
             BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
 
-        Check("assembly reports mod version 1.0.0",
-            (string)modVersionField.GetValue(null) == "1.0.0");
+        Check("assembly reports mod version 1.0.1",
+            (string)modVersionField.GetValue(null) == "1.0.1");
 
         gameVersionProp.SetValue(null, "0.114.0");
 
@@ -699,7 +875,10 @@ class Program
         var trustedProp = replayType.GetProperty("Trusted",
             BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
         var tryInstall = replayType.GetMethod("TryInstall",
-            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic,
+            null,
+            new[] { typeof(RunState), typeof(int), typeof(string), typeof(string).MakeByRefType() },
+            null);
 
         setTrusted.Invoke(null, new object[] { false, "unit-test" });
         Check("a failed self-check marks replay untrusted", !(bool)trustedProp.GetValue(null));
@@ -1117,8 +1296,8 @@ class Program
         healthReset.Invoke(null, null);
 
         // ---- 12. The release manifest matches the code ----
-        Check("assembly version is 1.0.0.0",
-            mod.GetName().Version?.ToString() == "1.0.0.0",
+        Check("assembly version is 1.0.1.0",
+            mod.GetName().Version?.ToString() == "1.0.1.0",
             mod.GetName().Version?.ToString() ?? "<null>");
         Check("assembly-derived mod version matches the assembly version",
             (string)modVersionField.GetValue(null) == mod.GetName().Version?.ToString(3),

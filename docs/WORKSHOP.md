@@ -24,6 +24,8 @@ generated for that act:
 * normal and elite encounters;
 * the boss (including the A10 second boss);
 * the Ancient;
+* the relic queue, so that act's shops and relic rewards draw from seed N
+  instead of continuing the previous act's leftovers;
 * the root seed, so event outcomes, encounter monster line-ups and monster AI
   follow the act too.
 
@@ -47,8 +49,11 @@ multiplayer lobbies, and multiplayer runs are never modified.
 
 **What it does not do**
 
-* Act 1 is not regenerated, so relic rewards, card-reward odds and
-  already-seen events still follow Act 1's history.
+* Act 1 is not regenerated, so Act 1's relic rewards, card-reward odds and
+  already-seen events still follow the run's history.
+* Act 2/3 relic queues follow their seed, but not down to the relic: a real
+  seed-N run's Act 1 would have consumed part of the same queue. Treasure chests
+  keep the run's shared relic bag.
 * Multiplayer is not supported.
 * Exact room matching assumes the same unlocks; a seed shared between profiles
   with different unlocks can roll different rooms.
@@ -67,6 +72,7 @@ multiplayer lobbies, and multiplayer runs are never modified.
 * 普通与精英遭遇；
 * 首领（含 A10 双首领）；
 * 先古之民；
+* 遗物队列，因此该幕的商店进货与遗物奖励来自种子 N，而不是接着上一幕的队列；
 * 根种子，因此事件结果、遭遇内怪物阵容、怪物 AI 也跟随该幕。
 
 收起面板就是完全原版的自定义模式；多人模式下不显示面板，也不会改动任何东西。
@@ -84,7 +90,9 @@ multiplayer lobbies, and multiplayer runs are never modified.
 
 **不做什么**
 
-* 不重新生成第一幕，所以遗物奖励、卡牌奖励稀有度、已见过事件仍受第一幕历史影响。
+* 不重新生成第一幕，所以第一幕的遗物奖励、卡牌奖励稀有度、已见过事件仍受本局历史影响。
+* 第二、三幕的遗物队列跟随各自种子，但不会精确到逐件一致：真正用种子 N 开的一局，
+  它的第一幕已经消耗过同一个队列。宝箱沿用本局自己的共享遗物包。
 * 不支持多人。
 * 精确匹配房间要求解锁进度一致；不同解锁进度的存档之间分享同一个种子可能抽到不同房间。
 * 仅适配 Slay the Spire 2 v0.114.0。

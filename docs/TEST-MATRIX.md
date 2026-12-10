@@ -1,6 +1,6 @@
-# 1.0.0 test matrix
+# 1.0.1 test matrix
 
-This is the release gate for `1.0.0`. Each row is one game session; the
+This is the release gate for `1.0.1`. Each row is one game session; the
 "Pass" column is what must be true afterwards. Run the whole matrix on the
 release build, then tag the release.
 
@@ -15,7 +15,7 @@ Filter for `[StitchtheSpire2]`.
 
 | Log line | Meaning |
 |---|---|
-| `health: ok (game v0.114.0, mod 1.0.0)` | Startup guard passed. |
+| `health: ok (game v0.114.0, mod 1.0.1)` | Startup guard passed. |
 | `health: degraded (…)` | Only cosmetic patches are missing; stitching still works. |
 | `health: disabled (…)` / `disabled: …` | The mod refused to run. The Custom Run screen shows the banner. |
 | `exact room replay verified against the run's own seed in N ms` | Self-check passed at run start. |
@@ -23,6 +23,8 @@ Filter for `[StitchtheSpire2]`.
 | `stitching act N from SEED` | Act N is being stitched. |
 | `act N rooms ready (boss …, ancient …)` | Rooms installed. |
 | `act N root seed -> SEED` | Root seed switched. |
+| `act N relic queue -> SEED (M relics)` | The player's relic queue was replaced with that seed's, so shops and relic rewards follow the act. |
+| `act N: the relic queue stays on the run's own history (…)` | The grab-bag fields were unavailable; shops and rewards keep the run's queue. |
 | `root seed follows the loaded act` | Continue re-applied the root seed. |
 | `active run record refused: …` | Continue found a record it cannot vouch for; the run is vanilla. |
 
@@ -44,6 +46,7 @@ Filter for `[StitchtheSpire2]`.
 | 12 | Chinese UI | Set the game language to 简体中文, open Custom Run. | Labels read 第1幕/第2幕/第3幕, placeholders 随机/可选; no English leftovers in the mod's own text. Repeat for 繁體中文. |
 | 13 | Unsupported build (optional) | Temporarily point `TestedGameVersion` at an older build, or run a different game major/minor. | The Custom Run screen shows the disabled banner with the version reason; no stitching happens. Restore afterwards. |
 | 14 | Refused record (optional) | Edit `active_run1.json` to `"schema": 99`, then Continue that save. | The run is vanilla, the panel status line says the record was refused, and the log has `active run record refused`. |
+| 15 | Act 2 shop queue | With distinct ACT1/ACT2 seeds, visit a shop in Act 1 and a shop in Act 2. | The Act 2 shop is not the continuation of the Act 1 shop's queue; `act 2 relic queue -> SEED` is logged; no relic is offered twice across the two shops, and none the player already owns is sold. |
 
 ## Run-history reconciliation
 
@@ -64,13 +67,13 @@ encounter order and event pools all matched.
 
 ## Release checklist
 
-- [ ] Matrix #1–#12 pass on the release build.
+- [ ] Matrix #1–#12 and #15 pass on the release build.
 - [ ] No `did not match`, `unavailable`, `refused`, `disabled:` or mod exception
       in any session that was supposed to work.
 - [ ] `dotnet build StitchtheSpire2.csproj -c Release` is 0 warnings / 0 errors.
 - [ ] Offline checks: `./scripts/verify.ps1` (or `cd tests/Verify && dotnet run -c Release`)
-      prints `ALL CHECKS PASSED` (167 checks).
-- [ ] `StitchtheSpire2.json` version is `1.0.0` and its description is present.
-- [ ] `./scripts/package.ps1` produced `dist/StitchtheSpire2-1.0.0.zip`, containing dll + json + `README.md` +
+      prints `ALL CHECKS PASSED` (179 checks).
+- [ ] `StitchtheSpire2.json` version is `1.0.1` and its description is present.
+- [ ] `./scripts/package.ps1` produced `dist/StitchtheSpire2-1.0.1.zip`, containing dll + json + `README.md` +
       `README.zh-CN.md` + `LICENSE` + `docs/TEST-MATRIX.md` + `docs/WORKSHOP.md` +
       `docs/ARCHITECTURE.md`.

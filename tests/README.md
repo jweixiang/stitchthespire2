@@ -2,11 +2,12 @@
 
 ## Verify — the release gate
 
-`tests/Verify` is the offline check suite (167 checks). It loads the built
+`tests/Verify` is the offline check suite (179 checks). It loads the built
 `StitchtheSpire2.dll` next to the real game assemblies, installs hooks through
-the mod's own `ModEntry.InstallHooks`, and exercises the room replay, seed-file
-lifecycle, record versioning and the saved replay verdict, the startup guard,
-the health notification and the localization table.
+the mod's own `ModEntry.InstallHooks`, and exercises the room replay, the relic
+queue install (against a fresh run's bag and shop stock), seed-file lifecycle,
+record versioning and the saved replay verdict, the startup guard, the health
+notification and the localization table.
 
 ```powershell
 ./scripts/verify.ps1

@@ -8,7 +8,7 @@ The mod has four layers:
 |---|---|---|
 | Entry | `src/ModEntry.cs` | load persisted state, install hooks, run the startup guard |
 | Hooks | `src/Hooks/` | attach the mod to game lifecycle seams (Harmony, one component per seam) |
-| Core | `src/Core/` | what a stitched act *is*: state, seed files, room replay, health, logging, L10N |
+| Core | `src/Core/` | what a stitched act *is*: state, seed files, room replay, relic queue, health, logging, L10N |
 | UI | `src/UI/` | the Custom Run three-row seed box and the top-right seed readout |
 
 Everything below the hook layer is ordinary C# with no Harmony dependency, which
@@ -92,7 +92,7 @@ ModEntry.Initialize()
 | Component | Target | Patch | Critical | Why this seam |
 |---|---|---|---|---|
 | `MapSeedHook` | `StandardActMap` ctor | prefix | yes | `CreateFor` may be inlined; the ctor receives the `Rng`, so swapping it is reliable |
-| `ActTransitionHook` | `RunManager.SetActInternal` | prefix | yes | root seed and rooms must change before `GenerateMap()`; the official `BeforeActEntered` fires after it |
+| `ActTransitionHook` | `RunManager.SetActInternal` | prefix | yes | root seed, rooms and the relic queue must change before `GenerateMap()`; the official `BeforeActEntered` fires after it |
 | `RunSetupHook` | `StartRunLobby.BeginRunForAllPlayersIfAllReady` | prefix | no | the lobby chooses its seed on ready-up, and a programmatic `LineEdit.Text` does not emit `text_changed` |
 | `RunSetupHook` | `RunManager.SetUpNewSingleplayer` | postfix | yes | snapshot the draft and self-check the replay as soon as the run exists |
 | `RunSetupHook` | `RunManager.SetUpNewMultiplayer` | postfix | no | drop singleplayer ownership when a multiplayer run replaces it |
@@ -169,10 +169,19 @@ paths, atomic writes, record validation and the settings file. Splitting it
 keeps the run/act logic readable.
 
 `ActRoomReplay` is pure computation: it replays vanilla's `up_front` consumption
-(relic grab bags, shared-Ancient subsets, Act 1..N) and returns the `RoomSet`
-for a seed, or refuses with a reason. The startup self-check replays the run's
-own seed and compares the result with the rooms vanilla just generated. If they
-differ, the run falls back to map-only stitching.
+(relic grab bags, shared-Ancient subsets, Act 1..N) and returns the `RoomSet` for
+a seed plus the relic queues that consumption produced, or refuses with a reason.
+The startup self-check replays the run's own seed and compares the result with
+the rooms vanilla just generated. If they differ, the run falls back to map-only
+stitching.
+
+`RelicBagStitch` installs one of those queues into the live player's
+`RelicGrabBag`, dropping relics the player owns, has been offered, or has lost.
+It exists because shops and relic rewards pull from that one run-long queue
+rather than rolling from `PlayerRng.Shops`; reseeding the stream alone would only
+change the rarities. The bag is edited through its `_deques`/`_originalRelics`
+fields (optional health requirements) so the instance the rest of the game holds
+stays valid.
 
 ## Adding a hook
 
@@ -195,8 +204,10 @@ differ, the run falls back to map-only stitching.
   difference only warns.
 
 The reflected fields are `RunRngSet.<Seed>k__BackingField` (critical: the root
-seed must follow the act) and `RunManager._startTime` (optional: without it
-Continue matches the saved record by seed text only).
+seed must follow the act), `RelicGrabBag._deques` and
+`RelicGrabBag._originalRelics` (optional: without them an act still stitches its
+map and rooms but keeps the run's own relic queue), and `RunManager._startTime`
+(optional: without it Continue matches the saved record by seed text only).
 
 The health state is not write-once: `ModHealth` raises `Changed` whenever it
 becomes `Degraded` or `Disabled`, and the Custom Run panel listens so a runtime
@@ -220,6 +231,8 @@ of re-trusting the replay on the next launch.
 installs hooks through `ModEntry.InstallHooks`, and checks:
 
 * replay vs. `RunManager.GenerateRooms()` for every act, including A10;
+* the replayed relic queue vs. a fresh run's bag, its shop stock, the run-seed
+  restore on a blank act, and the owned/seen exclusions;
 * seed-file lifecycle, record versioning, profile isolation;
 * the saved replay verdict, map-only fallback and the health notification;
 * every hook binding and the startup guard states;

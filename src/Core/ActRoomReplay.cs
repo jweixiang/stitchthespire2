@@ -23,6 +23,15 @@ internal sealed class ActRoomReplayResult
 
     /// <summary>Ascension 10 second boss, when this is the last act.</summary>
     public EncounterModel? SecondBoss { get; init; }
+
+    /// <summary>
+    /// Every player's relic grab bag exactly as run start populated it from this
+    /// seed (the shared bag has already consumed the stream in front of them).
+    /// Shops pull from the back of that queue and relic rewards from the front,
+    /// so a stitched act installs these instead of letting the previous act's
+    /// leftovers decide what it sells. See <see cref="RelicBagStitch"/>.
+    /// </summary>
+    public IReadOnlyList<RelicGrabBag> PlayerBags { get; init; } = Array.Empty<RelicGrabBag>();
 }
 
 /// <summary>
@@ -147,20 +156,57 @@ internal static class ActRoomReplay
     /// </summary>
     public static bool TryInstall(RunState run, int actIndex, string seedText, out string reason)
     {
+        return TryInstall(run, actIndex, seedText, out reason, out _);
+    }
+
+    /// <summary>
+    /// Same as <see cref="TryInstall(RunState,int,string,out string)"/>, but also
+    /// hands back the replay so the caller can install the rest of the act from
+    /// it (the act transition uses <see cref="ActRoomReplayResult.PlayerBags"/>).
+    /// </summary>
+    public static bool TryInstall(
+        RunState run,
+        int actIndex,
+        string seedText,
+        out string reason,
+        out ActRoomReplayResult? replay)
+    {
         reason = "";
+        replay = null;
         if (!_trusted)
         {
             reason = "room replay is disabled for this run";
             return false;
         }
 
-        ActRoomReplayResult? replay = TryCompute(run, actIndex, seedText);
+        replay = TryCompute(run, actIndex, seedText);
         if (replay == null)
         {
             reason = "replay failed";
             return false;
         }
 
+        if (InstallComputed(run, actIndex, replay, out reason))
+        {
+            return true;
+        }
+
+        replay = null;
+        return false;
+    }
+
+    /// <summary>
+    /// Installs the rooms (and Ancient subset/second boss) of an already-computed
+    /// replay. Split out of <see cref="TryInstall"/> so one replay can drive both
+    /// the rooms and the relic queues of a stitched act.
+    /// </summary>
+    internal static bool InstallComputed(
+        RunState run,
+        int actIndex,
+        ActRoomReplayResult replay,
+        out string reason)
+    {
+        reason = "";
         try
         {
             ActModel act = run.Acts[actIndex];
@@ -210,13 +256,17 @@ internal static class ActRoomReplay
         Rng rng = new RunRngSet(seedText).UpFront;
 
         // RunManager.InitializeNewRun pops the relic grab bags before it calls
-        // GenerateRooms, and those pops consume the same up_front stream.
+        // GenerateRooms, and those pops consume the same up_front stream. Keep the
+        // bags: a stitched act installs them so its shops and relic rewards follow
+        // this seed instead of continuing the previous act's queue.
         var sharedBag = new RelicGrabBag();
         sharedBag.Populate(ModelDb.RelicPool<SharedRelicPool>().GetUnlockedRelics(run.UnlockState), rng);
+        var playerBags = new List<RelicGrabBag>(run.Players.Count);
         foreach (MegaCrit.Sts2.Core.Entities.Players.Player player in run.Players)
         {
             var bag = new RelicGrabBag();
             bag.Populate(player, rng);
+            playerBags.Add(bag);
         }
 
         // RunManager.GenerateRooms: shared-Ancient subsets for every act after
@@ -265,7 +315,8 @@ internal static class ActRoomReplay
         {
             Rooms = acts[actIndex].GetRoomsDebug(),
             SharedAncientSubset = subsets[actIndex],
-            SecondBoss = secondBoss
+            SecondBoss = secondBoss,
+            PlayerBags = playerBags
         };
     }
 
