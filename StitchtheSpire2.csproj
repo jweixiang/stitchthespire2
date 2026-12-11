@@ -6,7 +6,7 @@
     <EnableDynamicLoading>true</EnableDynamicLoading>
     <AssemblyName>StitchtheSpire2</AssemblyName>
     <RootNamespace>StitchtheSpire2</RootNamespace>
-    <Version>1.0.1</Version>
+    <Version>1.0.2</Version>
   </PropertyGroup>
 
   <!-- The offline test projects live under tests/ inside this project folder. -->

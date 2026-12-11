@@ -1,12 +1,12 @@
 {
   "id": "StitchtheSpire2",
   "name": "Stitch the Spire 2 — per-act seeds",
-  "author": "Chop_",
-  "description": "Per-act seeds for singleplayer Custom Run. Expand the seed box with the arrow button and give each act its own seed (ACT1 / ACT2 / ACT3). When Act 2 or Act 3 starts, its map, events, encounters, boss, Ancient and relic queue are installed by replaying that seed's run-start generation, and the run/player RNG streams are reseeded so event outcomes, monster line-ups, monster AI, shop stock and relic rewards follow it too (relics you already own or have seen are skipped). An act without its own seed keeps the run seed; collapsing the box restores the vanilla single-seed screen. Seeds are mirrored to run_seeds.json and cleared on exit, and an in-progress run keeps a per-save, per-account record so Continue still stitches. A startup guard disables the mod with an on-screen banner if a required hook is missing or the game build is unsupported (the reason is always logged), and saved records are version-checked before Continue uses them. English, Simplified Chinese and Traditional Chinese UI. Multiplayer keeps the vanilla single-seed screen. Act 1 is never regenerated, so its relic rewards, card-reward odds and already-seen events still follow the run's history.",
-  "version": "1.0.1",
+  "author": "Will",
+  "description": "Per-act seeds for singleplayer Custom Run. Expand the seed box with the arrow button and give each act its own seed (ACT1 / ACT2 / ACT3). When Act 2 or Act 3 starts, its map, events, encounters, boss, Ancient and relic queue are installed by replaying that seed's run-start generation, and the run/player RNG streams are reseeded so event outcomes, monster line-ups, monster AI, shop stock and relic rewards follow it too (relics you already own or have seen are skipped). An act without its own seed keeps the run seed; collapsing the box restores the vanilla single-seed screen. Seeds are mirrored to run_seeds.json and cleared on exit, and an in-progress run keeps a per-save, per-account record so Continue still stitches. A finished stitched run also shows each act's effective seed to the left of that act's row in Run History. A startup guard disables the mod with an on-screen banner if a required hook is missing or the game build is unsupported (the reason is always logged), and saved records are version-checked before Continue uses them. English, Simplified Chinese and Traditional Chinese UI. Multiplayer keeps the vanilla single-seed screen. Act 1 is never regenerated, so its relic rewards, card-reward odds and already-seen events still follow the run's history.",
+  "version": "1.0.2",
   "has_pck": false,
   "has_dll": true,
   "dependencies": [],
   "affects_gameplay": true,
-  "min_game_version": "0.114.0"
+  "min_game_version": "0.115.0"
 }

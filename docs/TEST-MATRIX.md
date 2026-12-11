@@ -1,12 +1,13 @@
-# 1.0.1 test matrix
+# 1.0.2 test matrix
 
-This is the release gate for `1.0.1`. Each row is one game session; the
+This is the release gate for `1.0.2`. Each row is one game session; the
 "Pass" column is what must be true afterwards. Run the whole matrix on the
 release build, then tag the release.
 
-The build was compiled against **Slay the Spire 2 v0.114.0**. If the game has
-moved to a different major/minor, stop: the startup guard will disable the mod
-and the matrix does not apply.
+The build was compiled against **Slay the Spire 2 v0.115.0**. If the game has
+moved to an older build, stop: the startup guard will disable the mod and the
+matrix does not apply. Newer builds are allowed as unverified (the matrix is the
+reference for the verified build).
 
 ## How to read the log
 
@@ -15,7 +16,7 @@ Filter for `[StitchtheSpire2]`.
 
 | Log line | Meaning |
 |---|---|
-| `health: ok (game v0.114.0, mod 1.0.1)` | Startup guard passed. |
+| `health: ok (game v0.115.0, mod 1.0.2)` | Startup guard passed. |
 | `health: degraded (…)` | Only cosmetic patches are missing; stitching still works. |
 | `health: disabled (…)` / `disabled: …` | The mod refused to run. The Custom Run screen shows the banner. |
 | `exact room replay verified against the run's own seed in N ms` | Self-check passed at run start. |
@@ -44,9 +45,10 @@ Filter for `[StitchtheSpire2]`.
 | 10 | Another mod loaded | Enable the mod alongside RitsuLib (or the other mod you normally run), start a stitched run. | `health:` still reports `ok`/`degraded` without a required hook missing; no exception in the log; rooms still match. |
 | 11 | 1080p / windowed / 1440p | Open Custom Run at each resolution and resize the window. | The per-act box stays aligned with the right edge of the seed row; the arrow stays above it; nothing overlaps the seed field. |
 | 12 | Chinese UI | Set the game language to 简体中文, open Custom Run. | Labels read 第1幕/第2幕/第3幕, placeholders 随机/可选; no English leftovers in the mod's own text. Repeat for 繁體中文. |
-| 13 | Unsupported build (optional) | Temporarily point `TestedGameVersion` at an older build, or run a different game major/minor. | The Custom Run screen shows the disabled banner with the version reason; no stitching happens. Restore afterwards. |
+| 13 | Unsupported build (optional) | Temporarily set `MinimumGameVersion` above the installed build (or run a game older than v0.115.0). | The Custom Run screen shows the disabled banner with the "older than the minimum supported" reason; no stitching happens. Restore afterwards. |
 | 14 | Refused record (optional) | Edit `active_run1.json` to `"schema": 99`, then Continue that save. | The run is vanilla, the panel status line says the record was refused, and the log has `active run record refused`. |
 | 15 | Act 2 shop queue | With distinct ACT1/ACT2 seeds, visit a shop in Act 1 and a shop in Act 2. | The Act 2 shop is not the continuation of the Act 1 shop's queue; `act 2 relic queue -> SEED` is logged; no relic is offered twice across the two shops, and none the player already owns is sold. |
+| 16 | Run History seeds | After #1 (or after a death/victory in a stitched run), open Run History and view that run. | Each act row shows that act's effective seed on its left (Act 1 = run seed; an act without its own seed = the run seed). A normal or never-stitched run shows no labels, and the game's `.run` file is unchanged. |
 
 ## Run-history reconciliation
 
@@ -67,13 +69,13 @@ encounter order and event pools all matched.
 
 ## Release checklist
 
-- [ ] Matrix #1–#12 and #15 pass on the release build.
+- [ ] Matrix #1–#12 and #15–#16 pass on the release build.
 - [ ] No `did not match`, `unavailable`, `refused`, `disabled:` or mod exception
       in any session that was supposed to work.
 - [ ] `dotnet build StitchtheSpire2.csproj -c Release` is 0 warnings / 0 errors.
 - [ ] Offline checks: `./scripts/verify.ps1` (or `cd tests/Verify && dotnet run -c Release`)
-      prints `ALL CHECKS PASSED` (179 checks).
-- [ ] `StitchtheSpire2.json` version is `1.0.1` and its description is present.
-- [ ] `./scripts/package.ps1` produced `dist/StitchtheSpire2-1.0.1.zip`, containing dll + json + `README.md` +
+      prints `ALL CHECKS PASSED` (208 checks).
+- [ ] `StitchtheSpire2.json` version is `1.0.2` and its description is present.
+- [ ] `./scripts/package.ps1` produced `dist/StitchtheSpire2-1.0.2.zip`, containing dll + json + `README.md` +
       `README.zh-CN.md` + `LICENSE` + `docs/TEST-MATRIX.md` + `docs/WORKSHOP.md` +
       `docs/ARCHITECTURE.md`.

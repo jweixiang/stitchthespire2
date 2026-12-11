@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Text.Json.Serialization;
 
 namespace StitchtheSpire2.Core;
@@ -81,6 +82,49 @@ internal sealed class StitchActiveRunFile
 
     [JsonPropertyName("note")]
     public string Note { get; set; } = NoteText;
+}
+
+/// <summary>
+/// Per-act seeds of runs that have already ended, so the Run History screen can
+/// show them. The game's own history record only keeps the run seed, and the
+/// active-run record is deleted on victory/abandon, so this file is the durable
+/// copy. It is account-scoped and keyed by the history entry's start time.
+/// </summary>
+internal sealed class StitchHistorySeedsFile
+{
+    public const int SchemaVersion = 1;
+
+    [JsonPropertyName("schema")]
+    public int Schema { get; set; }
+
+    [JsonPropertyName("entries")]
+    public Dictionary<string, StitchHistorySeedsEntry> Entries { get; set; } = new();
+
+    [JsonPropertyName("note")]
+    public string Note { get; set; } =
+        "Per-act seeds of ended runs, keyed by run start time, used by the mod to label the " +
+        "Run History screen. The game's history file keeps only the run seed.";
+}
+
+internal sealed class StitchHistorySeedsEntry
+{
+    [JsonPropertyName("start_time")]
+    public long StartTime { get; set; }
+
+    [JsonPropertyName("run_seed")]
+    public string RunSeed { get; set; } = "";
+
+    [JsonPropertyName("act1")]
+    public string Act1 { get; set; } = "";
+
+    [JsonPropertyName("act2")]
+    public string Act2 { get; set; } = "";
+
+    [JsonPropertyName("act3")]
+    public string Act3 { get; set; } = "";
+
+    [JsonPropertyName("recorded_at")]
+    public string RecordedAt { get; set; } = "";
 }
 
 internal sealed class StitchSettingsFile

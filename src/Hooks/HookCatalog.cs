@@ -18,6 +18,7 @@ internal static class HookCatalog
         new RunSetupHook(),
         new SavedRunHook(),
         new RunEndHook(),
+        new RunHistoryHook(),
         new ProfileHook(),
         new CustomRunScreenHook(),
         new SeedReadoutHook(),

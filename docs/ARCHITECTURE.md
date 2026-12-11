@@ -9,7 +9,7 @@ The mod has four layers:
 | Entry | `src/ModEntry.cs` | load persisted state, install hooks, run the startup guard |
 | Hooks | `src/Hooks/` | attach the mod to game lifecycle seams (Harmony, one component per seam) |
 | Core | `src/Core/` | what a stitched act *is*: state, seed files, room replay, relic queue, health, logging, L10N |
-| UI | `src/UI/` | the Custom Run three-row seed box and the top-right seed readout |
+| UI | `src/UI/` | the Custom Run three-row seed box, the top-right seed readout, and the Run History seed labels |
 
 Everything below the hook layer is ordinary C# with no Harmony dependency, which
 is why the offline verifier can load the assembly outside Godot and exercise the
@@ -26,7 +26,7 @@ The two ideas are not alternatives:
 * **Harmony** is the mechanism used to attach to a game method that has no
   official event.
 
-The core seams cannot be replaced credibly in v0.114.0:
+The core seams cannot be replaced credibly in v0.115.0:
 
 * there is no event before `RunManager.GenerateMap()`;
 * `Hook.BeforeActEntered` / `RunManager.ActEntered` run after
@@ -70,7 +70,7 @@ the catalog.
 ```text
 ModEntry.Initialize()
   └─ InstallHooks(harmony)
-       └─ HookCatalog.All          // 9 components, 17 bindings
+       └─ HookCatalog.All          // 10 components, 19 bindings
             └─ ModHook.Install()
                  └─ HookBinding.Install()  // resolve target, apply Harmony patch
   └─ ModHealth.Evaluate(HookCatalog.Requirements(), field requirements)
@@ -99,6 +99,8 @@ ModEntry.Initialize()
 | `SavedRunHook` | `RunManager.InitializeSavedRun` | postfix | yes | adopt the saved per-act record and restore the root seed before room RNG is built |
 | `SavedRunHook` | `NMainMenu.AbandonRun` | postfix | no | abandoning a *saved* run never calls `OnEnded`, so the record must be deleted here |
 | `RunEndHook` | `RunManager.OnEnded` | postfix | yes | victory/abandon deletes the active-run record |
+| `RunHistoryHook` | `RunHistoryUtilities.CreateRunHistoryEntry` | postfix | no | the only point where a finished run's per-act seeds are still available; main-menu abandon writes a history entry through the same method |
+| `RunHistoryHook` | `NMapPointHistory.LoadHistory` | postfix | no | the act rows have just been rebuilt; attach each act's seed label to the left of its row |
 | `ProfileHook` | `SaveManager.InitProfileId` | postfix | yes | mods load before the profile exists; this is the first reliable profile read |
 | `ProfileHook` | `SaveManager.SwitchProfileId` | prefix | yes | the old profile's in-memory run must stop stitching before the switch completes |
 | `CustomRunScreenHook` | `NCustomRunScreen._Ready` | postfix | yes | attach the box, or the disabled banner, to the screen |
@@ -142,7 +144,7 @@ For each seam:
 | quit | none | **No.** `NGame.Quit` has no event. |
 
 Conclusion: the core stitching seams — map generation and act transition — have
-no public "before generation" event in v0.114.0, so Harmony remains the only
+no public "before generation" event in v0.115.0, so Harmony remains the only
 mechanism there. The component layer makes those patches explicit, testable and
 uniform; the table above is the migration path for the seams that can move.
 
@@ -163,6 +165,12 @@ If you want to reduce the patch surface further, do it in this order:
   mirrored to `run_seeds.json` after every edit and cleared at startup/exit.
 * `ActiveSeeds` — the seeds the live run was started with, mirrored to
   `active_runN.json` for Continue.
+
+A third, finished-run store lives next to them: `history_seedsN.json` maps a
+run-history start time to that run's effective per-act seeds. It is written just
+after the game saves a history entry (including an abandon from the main menu),
+pruned to the newest entries, and read only by the Run History label code. This
+keeps the game's own `.run` history files untouched.
 
 `StitchState.Storage` is the file half of the same partial class: account-scoped
 paths, atomic writes, record validation and the settings file. Splitting it
@@ -200,8 +208,8 @@ stays valid.
 * any missing **critical** binding or reflected field → `Disabled`; the mod
   refuses to stitch and the Custom Run screen shows the reason;
 * a missing optional binding → `Degraded`; stitching still runs;
-* a game major/minor other than the tested `0.114.0` → `Disabled`; a patch-level
-  difference only warns.
+* a game build older than the minimum `0.115.0` → `Disabled`; newer builds are
+  accepted as `Unverified` (one warning) and the verified `0.115.0` is `Ok`.
 
 The reflected fields are `RunRngSet.<Seed>k__BackingField` (critical: the root
 seed must follow the act), `RelicGrabBag._deques` and

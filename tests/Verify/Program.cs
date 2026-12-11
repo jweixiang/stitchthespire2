@@ -19,9 +19,11 @@ using MegaCrit.Sts2.Core.Models.RelicPools;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Screens.CustomRun;
 using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
+using MegaCrit.Sts2.Core.Nodes.Screens.RunHistoryScreen;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
+using MegaCrit.Sts2.Core.Saves.Runs;
 
 class Program
 {
@@ -57,6 +59,16 @@ class Program
         SetField(rs, "_currentActIndex", 2);
         SetField(rs, "<IsCustomGame>k__BackingField", isCustom);
         return rs;
+    }
+
+    static SerializableRun FakeSaveRun(string seed, long startTime, bool isCustom = true)
+    {
+        return new SerializableRun
+        {
+            IsCustomGame = isCustom,
+            StartTime = startTime,
+            SerializableRng = new SerializableRunRngSet { Seed = seed }
+        };
     }
 
     static int _failures;
@@ -484,6 +496,10 @@ class Program
             BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
         var onSavedAbandoned = stitchType.GetMethod("OnSavedRunAbandoned",
             BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        var recordHistorySeeds = stitchType.GetMethod("RecordHistorySeeds",
+            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        var tryHistorySeeds = stitchType.GetMethod("TryGetHistorySeeds",
+            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
         var draftField = stitchType.GetField("DraftSeeds",
             BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
         var activeField = stitchType.GetField("ActiveSeeds",
@@ -583,7 +599,7 @@ class Program
             schemaElement.GetInt32() == 1,
             runFile.TryGetProperty("schema", out JsonElement schemaProbe) ? schemaProbe.ToString() : "<missing>");
         Check("run record carries the mod version",
-            StringProp(runFile, "mod_version") == "1.0.1", StringProp(runFile, "mod_version"));
+            StringProp(runFile, "mod_version") == "1.0.2", StringProp(runFile, "mod_version"));
         Check("run record carries a game version field",
             runFile.TryGetProperty("game_version", out _));
 
@@ -666,7 +682,7 @@ class Program
         {
             schema = 1,
             mod_version = "1.0.0",
-            game_version = "0.114.0",
+            game_version = "0.115.0",
             run_seed = s1,
             start_time = 0L,
             act1 = s1,
@@ -789,10 +805,10 @@ class Program
         var modVersionField = modHealthType.GetField("ModVersion",
             BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
 
-        Check("assembly reports mod version 1.0.1",
-            (string)modVersionField.GetValue(null) == "1.0.1");
+        Check("assembly reports mod version 1.0.2",
+            (string)modVersionField.GetValue(null) == "1.0.2");
 
-        gameVersionProp.SetValue(null, "0.114.0");
+        gameVersionProp.SetValue(null, "0.115.0");
 
         var recordSchemaField = stitchType.GetField("RecordSchema",
             BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
@@ -825,31 +841,38 @@ class Program
         var schemaRun = FakeRun(schemaRunSeed, true);
 
         // A record without a schema is not 1.0.0's format: refuse it.
-        WriteRunRecord(0, "1.0.0", "0.114.0");
+        WriteRunRecord(0, "1.0.0", "0.115.0");
         adopt.Invoke(null, new object[] { schemaRunSeed, 0L, true });
         Check("a record without a schema is refused",
             !(bool)tryText.Invoke(null, new object[] { schemaRun, 2, null }));
         Check("a schema-less record is reported to the panel",
             ((string)recordIssueProp.GetValue(null)).Length > 0);
 
-        WriteRunRecord(99, "1.0.0", "0.114.0");
+        WriteRunRecord(99, "1.0.0", "0.115.0");
         adopt.Invoke(null, new object[] { schemaRunSeed, 0L, true });
         Check("a record from a newer schema is refused",
             !(bool)tryText.Invoke(null, new object[] { schemaRun, 2, null }));
         Check("a refused record is reported to the panel",
             ((string)recordIssueProp.GetValue(null)).Length > 0);
 
-        WriteRunRecord(recordSchema, "2.0.0", "0.114.0");
+        WriteRunRecord(recordSchema, "2.0.0", "0.115.0");
         adopt.Invoke(null, new object[] { schemaRunSeed, 0L, true });
         Check("a record from a different mod major/minor is refused",
             !(bool)tryText.Invoke(null, new object[] { schemaRun, 2, null }));
 
-        WriteRunRecord(recordSchema, "1.0.0", "0.115.0");
+        WriteRunRecord(recordSchema, "1.0.0", "0.116.0");
         adopt.Invoke(null, new object[] { schemaRunSeed, 0L, true });
-        Check("a record from a different game minor is refused",
-            !(bool)tryText.Invoke(null, new object[] { schemaRun, 2, null }));
+        Check("a record from a newer supported game build is accepted",
+            (bool)tryText.Invoke(null, new object[] { schemaRun, 2, null }));
 
-        WriteRunRecord(recordSchema, "1.0.0", "0.114.0");
+        WriteRunRecord(recordSchema, "1.0.0", "0.114.9");
+        adopt.Invoke(null, new object[] { schemaRunSeed, 0L, true });
+        Check("a record from a game older than the minimum is refused",
+            !(bool)tryText.Invoke(null, new object[] { schemaRun, 2, null }));
+        Check("an unsupported-game record is reported to the panel",
+            ((string)recordIssueProp.GetValue(null)).Length > 0);
+
+        WriteRunRecord(recordSchema, "1.0.0", "0.115.0");
         adopt.Invoke(null, new object[] { schemaRunSeed, 0L, true });
         Check("a matching schema/version record is accepted",
             (bool)tryText.Invoke(null, new object[] { schemaRun, 2, null }));
@@ -858,7 +881,7 @@ class Program
 
         // Loading a vanilla custom save with no matching active_run file must
         // drop any prior in-memory ownership and refused-record issue.
-        WriteRunRecord(99, "1.0.0", "0.114.0");
+        WriteRunRecord(99, "1.0.0", "0.115.0");
         adopt.Invoke(null, new object[] { schemaRunSeed, 0L, true });
         Check("refused record sets RecordIssue before loading vanilla save",
             ((string)recordIssueProp.GetValue(null)).Length > 0);
@@ -906,14 +929,14 @@ class Program
         Check("ending a map-only run resets replay trust", (bool)trustedProp.GetValue(null));
 
         setTrusted.Invoke(null, new object[] { false, "unit-test" });
-        WriteRunRecord(recordSchema, "1.0.0", "0.114.0");
+        WriteRunRecord(recordSchema, "1.0.0", "0.115.0");
         adopt.Invoke(null, new object[] { schemaRunSeed, 0L, true });
         Check("adopting a valid save resets replay trust", (bool)trustedProp.GetValue(null));
 
         // A record written after a failed self-check must keep that verdict:
         // Continue stays map-only instead of trusting a replay already proved wrong.
         setTrusted.Invoke(null, new object[] { true, "" });
-        WriteRunRecord(recordSchema, "1.0.0", "0.114.0", replayTrusted: false);
+        WriteRunRecord(recordSchema, "1.0.0", "0.115.0", replayTrusted: false);
         adopt.Invoke(null, new object[] { schemaRunSeed, 0L, true });
         Check("a record saved after a failed self-check stays untrusted",
             !(bool)trustedProp.GetValue(null));
@@ -921,7 +944,7 @@ class Program
             (bool)tryText.Invoke(null, new object[] { schemaRun, 2, null }));
         setTrusted.Invoke(null, new object[] { true, "" });
 
-        WriteRunRecord(99, "1.0.0", "0.114.0");
+        WriteRunRecord(99, "1.0.0", "0.115.0");
         adopt.Invoke(null, new object[] { schemaRunSeed, 0L, true });
         Check("refused record populates RecordIssue before abandon",
             ((string)recordIssueProp.GetValue(null)).Length > 0);
@@ -1039,6 +1062,98 @@ class Program
         onSavedAbandoned.Invoke(null, null);
         Check("main-menu abandon removes active_run1.json", !File.Exists(active1Path));
 
+        // ---- 6c. Finished runs keep their per-act seeds for the history screen ----
+        string history1Path = Path.Combine(dataDir, "history_seeds1.json");
+        string history2Path = Path.Combine(dataDir, "history_seeds2.json");
+        setDraft.Invoke(null, new object[] { 1, s2 });
+        setDraft.Invoke(null, new object[] { 2, s3 });
+        Check("profile 1 run re-armed for history recording",
+            (bool)beginRun.Invoke(null, new object[] { FakeRun(s1, true) }));
+
+        recordHistorySeeds.Invoke(null, new object[] { FakeSaveRun(s1, 777001L) });
+        Check("finished-run history seeds are written", File.Exists(history1Path));
+        JsonElement historyFile = ReadJson(history1Path);
+        Check("history seed file uses schema 1",
+            historyFile.TryGetProperty("schema", out JsonElement historySchema) &&
+            historySchema.GetInt32() == 1,
+            historyFile.TryGetProperty("schema", out JsonElement historySchemaProbe)
+                ? historySchemaProbe.ToString()
+                : "<missing>");
+        Check("history seed file keeps act 1",
+            StringProp(historyFile.GetProperty("entries").GetProperty("777001"), "act1") == s1,
+            StringProp(historyFile.GetProperty("entries").GetProperty("777001"), "act1"));
+        Check("history seed file keeps act 2",
+            StringProp(historyFile.GetProperty("entries").GetProperty("777001"), "act2") == s2,
+            StringProp(historyFile.GetProperty("entries").GetProperty("777001"), "act2"));
+        Check("history seed file keeps act 3",
+            StringProp(historyFile.GetProperty("entries").GetProperty("777001"), "act3") == s3,
+            StringProp(historyFile.GetProperty("entries").GetProperty("777001"), "act3"));
+
+        object[] historyLookup = { 777001L, null };
+        Check("history lookup finds the finished run",
+            (bool)tryHistorySeeds.Invoke(null, historyLookup) &&
+            ((string[])historyLookup[1])[1] == s2,
+            historyLookup[1] is string[] foundSeeds ? foundSeeds[1] : "<not found>");
+
+        // A blank act runs on the run seed, so that is the seed the row shows.
+        activeSeedsNow[2] = "";
+        recordHistorySeeds.Invoke(null, new object[] { FakeSaveRun(s1, 777002L) });
+        Check("a blank act is recorded with the run seed",
+            StringProp(ReadJson(history1Path).GetProperty("entries").GetProperty("777002"), "act3") == s1,
+            StringProp(ReadJson(history1Path).GetProperty("entries").GetProperty("777002"), "act3"));
+        activeSeedsNow[2] = s3;
+
+        // Normal runs never had per-act seeds; their history stays vanilla.
+        recordHistorySeeds.Invoke(null, new object[] { FakeSaveRun(s1, 777003L, isCustom: false) });
+        Check("a normal run is not recorded in history",
+            !ReadJson(history1Path).GetProperty("entries").TryGetProperty("777003", out _));
+
+        // Main-menu abandon writes a history entry after a restart, when there is
+        // no in-memory run left: the per-profile active record is the source.
+        File.WriteAllText(active1Path, JsonSerializer.Serialize(new
+        {
+            schema = 1,
+            mod_version = "1.0.2",
+            game_version = "0.115.0",
+            run_seed = s1,
+            start_time = 777004L,
+            act1 = s1,
+            act2 = s2,
+            act3 = s3
+        }));
+        onMultiplayerStarted.Invoke(null, null);
+        recordHistorySeeds.Invoke(null, new object[] { FakeSaveRun(s1, 777004L) });
+        Check("main-menu abandon records the saved run's seeds",
+            StringProp(ReadJson(history1Path).GetProperty("entries").GetProperty("777004"), "act2") == s2,
+            StringProp(ReadJson(history1Path).GetProperty("entries").GetProperty("777004"), "act2"));
+
+        // The history store is per profile, just like the history directory.
+        profileOverride.SetValue(null, 2);
+        File.WriteAllText(active2Path, JsonSerializer.Serialize(new
+        {
+            schema = 1,
+            mod_version = "1.0.2",
+            game_version = "0.115.0",
+            run_seed = p2seed,
+            start_time = 777005L,
+            act1 = p2seed,
+            act2 = p2act2,
+            act3 = p2act3
+        }));
+        onMultiplayerStarted.Invoke(null, null);
+        recordHistorySeeds.Invoke(null, new object[] { FakeSaveRun(p2seed, 777005L) });
+        Check("profile 2 has its own history seed file", File.Exists(history2Path));
+        Check("profile 2 history keeps its own act 2",
+            StringProp(ReadJson(history2Path).GetProperty("entries").GetProperty("777005"), "act2") == p2act2,
+            StringProp(ReadJson(history2Path).GetProperty("entries").GetProperty("777005"), "act2"));
+        Check("profile 2 history does not touch profile 1",
+            !ReadJson(history1Path).GetProperty("entries").TryGetProperty("777005", out _));
+        profileOverride.SetValue(null, 1);
+
+        object[] unknownHistory = { 999999L, null };
+        Check("an unknown history start time is not found",
+            !(bool)tryHistorySeeds.Invoke(null, unknownHistory));
+
         // ---- 7. Explicit clear (the exit hook's action) ----
         setDraft.Invoke(null, new object[] { 0, s1 });
         setDraft.Invoke(null, new object[] { 1, s2 });
@@ -1112,6 +1227,22 @@ class Program
             var runEnded = typeof(RunManager).GetMethod("OnEnded");
             Check("OnEnded patch bound", runEnded != null &&
                 (Harmony.GetPatchInfo(runEnded)?.Postfixes.Count ?? 0) == 1);
+
+            var historyCreated = AccessTools.Method(typeof(RunHistoryUtilities), "CreateRunHistoryEntry");
+            Check("RunHistoryUtilities.CreateRunHistoryEntry found", historyCreated != null);
+            if (historyCreated != null)
+            {
+                Check("RunHistoryUtilities.CreateRunHistoryEntry patch bound",
+                    (Harmony.GetPatchInfo(historyCreated)?.Postfixes.Count ?? 0) == 1);
+            }
+
+            var historyLoaded = AccessTools.Method(typeof(NMapPointHistory), "LoadHistory");
+            Check("NMapPointHistory.LoadHistory found", historyLoaded != null);
+            if (historyLoaded != null)
+            {
+                Check("NMapPointHistory.LoadHistory patch bound",
+                    (Harmony.GetPatchInfo(historyLoaded)?.Postfixes.Count ?? 0) == 1);
+            }
 
             var switchProfile = typeof(SaveManager).GetMethod("SwitchProfileId");
             Check("SwitchProfileId patch bound", switchProfile != null &&
@@ -1270,6 +1401,42 @@ class Program
             healthState.GetValue(null).ToString());
         healthReset.Invoke(null, null);
 
+        // ---- 10b. The version gate accepts the minimum build and anything newer ----
+        var compareGameVersion = modHealthType.GetMethod("CompareGameVersion",
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        var checkGameVersion = modHealthType.GetMethod("CheckGameVersion",
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+
+        string VersionVerdict(string version)
+        {
+            object[] args = { version, null };
+            object verdict = compareGameVersion.Invoke(null, args);
+            return verdict + "|" + (string)args[1];
+        }
+
+        Check("the verified build passes the version gate",
+            VersionVerdict("0.115.0").StartsWith("Ok|"));
+        Check("a newer patch is accepted as unverified",
+            VersionVerdict("0.115.7").StartsWith("Unverified|"));
+        Check("a newer minor is accepted as unverified, not unsupported",
+            VersionVerdict("0.116.0").StartsWith("Unverified|"));
+        Check("a newer major is accepted as unverified",
+            VersionVerdict("1.0.0").StartsWith("Unverified|"));
+        Check("a build older than the minimum is unsupported",
+            VersionVerdict("0.114.9").StartsWith("Unsupported|"));
+        Check("an unreadable version skips the gate",
+            VersionVerdict("UNKNOWN").StartsWith("Unknown|"));
+
+        checkGameVersion.Invoke(null, new object[] { "0.116.0" });
+        Check("a newer game build leaves the mod enabled",
+            healthState.GetValue(null).ToString() == "Ok",
+            healthState.GetValue(null).ToString());
+        checkGameVersion.Invoke(null, new object[] { "0.114.9" });
+        Check("a game build older than the minimum disables the mod",
+            healthState.GetValue(null).ToString() == "Disabled",
+            healthState.GetValue(null).ToString());
+        healthReset.Invoke(null, null);
+
 
         // ---- 11. A disabled mod refuses to stitch anything ----
         var setEnabled = stitchType.GetMethod("SetEnabled",
@@ -1296,8 +1463,8 @@ class Program
         healthReset.Invoke(null, null);
 
         // ---- 12. The release manifest matches the code ----
-        Check("assembly version is 1.0.1.0",
-            mod.GetName().Version?.ToString() == "1.0.1.0",
+        Check("assembly version is 1.0.2.0",
+            mod.GetName().Version?.ToString() == "1.0.2.0",
             mod.GetName().Version?.ToString() ?? "<null>");
         Check("assembly-derived mod version matches the assembly version",
             (string)modVersionField.GetValue(null) == mod.GetName().Version?.ToString(3),
@@ -1309,8 +1476,14 @@ class Program
             StringProp(manifestJson, "version"));
         Check("manifest no longer calls itself an early prototype",
             !StringProp(manifestJson, "description").ToLowerInvariant().Contains("early prototype"));
-        Check("manifest still declares the tested game version",
-            StringProp(manifestJson, "min_game_version") == "0.114.0",
+        Check("manifest declares the minimum supported game version",
+            StringProp(manifestJson, "min_game_version") == "0.115.0",
+            StringProp(manifestJson, "min_game_version"));
+        Check("code's minimum game version matches the manifest",
+            StringProp(manifestJson, "min_game_version") == (string)modHealthType
+                .GetField("MinimumGameVersion",
+                    BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)
+                .GetValue(null),
             StringProp(manifestJson, "min_game_version"));
 
         try { Directory.Delete(dataDir, recursive: true); } catch { }

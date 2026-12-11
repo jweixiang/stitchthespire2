@@ -1,7 +1,7 @@
 #!/usr/bin/env pwsh
 <#
 .SYNOPSIS
-  Build the mod, then run the offline verification suite (179 checks).
+  Build the mod, then run the offline verification suite (208 checks).
 #>
 param(
     [string]$Sts2Dir = ""

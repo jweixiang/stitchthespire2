@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-Per-act seed stitching for **Slay the Spire 2 v0.114.0**, available in **singleplayer Custom Run only**.
+Per-act seed stitching for **Slay the Spire 2 v0.115.0**, available in **singleplayer Custom Run only**.
 
 Open Custom Run. A small arrow button sits above the seed area:
 
@@ -106,9 +106,10 @@ partially working mod:
   the act. `RunManager._startTime` is optional: without it, Continue matches a
   saved per-act record by seed text only, which degrades the mod rather than
   disabling it.
-* **The game version is checked** against the build this release was verified
-  on (v0.114.0). A different major/minor disables the mod with the same banner;
-  a different patch level only logs a warning.
+* **The game version is checked.** This release was verified on **v0.115.0**.
+  A newer build is allowed with a warning (the required hooks and reflected
+  fields are still checked); only a build older than v0.115.0 disables the mod
+  with the same banner.
 * **The room-replay self-check runs at run start** (it replays the run's own
   seed and compares every act's rooms with what vanilla generated). If it does
   not match, the run falls back to **map-only stitching**: the act's map still
@@ -142,6 +143,7 @@ For Steam that is `steam\<steamid>\modded\StitchtheSpire2\`.
 |---|---|---|
 | `run_seeds.json` | one session | Live mirror of the Custom Run ACT1/ACT2/ACT3 fields. Rewritten after every edit, emptied when the game exits, and emptied again at the next launch, so a restart always opens with blank fields. |
 | `active_run<N>.json` | one run per save | The seeds a stitched run was started with: `schema`, `mod_version`, `game_version`, `run_seed`, `start_time`, `replay_trusted`, `act1`, `act2`, `act3`. `N` is the save profile. Read when that save is loaded, so Continue keeps Act 2/3 stitched. Deleted only when that run is won or voluntarily abandoned. |
+| `history_seeds<N>.json` | persistent, pruned | Per-act seeds of finished stitched runs, keyed by the history entry's start time, so Run History can label each act row. `N` is the save profile. The game's own history files are never modified. |
 | `settings.json` | persistent | Whether the per-act box is expanded or collapsed. |
 
 `run_seeds.json` is deliberately session state: closing the game (close button,
@@ -197,6 +199,15 @@ The per-act box is anchored to the live vanilla seed row and repositions on
 every window resize, so windowed mode, 1080p, 1440p and 4K keep the box aligned
 with the row instead of relying on fixed 520/529 offsets.
 
+## Run history
+
+When a stitched run ends, the mod records that run's effective per-act seeds in
+its own per-profile history store, keyed by the start time the game uses for the
+history file. Act 1 is the run seed, and an act left blank records the run seed
+it falls back to. Opening Run History then shows each act's seed to the left of
+that act's row. The game's own history file is not modified, and a run the mod
+never stitched stays exactly vanilla.
+
 ## Build
 
 Requires the .NET 9 SDK and the game's managed assemblies. `Directory.Build.props`
@@ -211,7 +222,7 @@ or use the helper scripts:
 
 ```powershell
 ./scripts/build.ps1          # build
-./scripts/verify.ps1         # build + 179 offline checks
+./scripts/verify.ps1         # build + 208 offline checks
 ./scripts/package.ps1        # build + dist zip
 ```
 
@@ -258,7 +269,7 @@ SEED3 as Act 3 loads. Leave the box collapsed for a normal Custom Run.
 ## Verification
 
 * `dotnet build StitchtheSpire2.csproj -c Release`: 0 warnings, 0 errors.
-* Offline checks: **179 checks, all PASS** (`./scripts/verify.ps1`). They load the built assembly next to
+* Offline checks: **208 checks, all PASS** (`./scripts/verify.ps1`). They load the built assembly next to
   the real game assemblies and compare the replay with the game's own
   `RunManager.GenerateRooms()` for every act (including the A10 second boss),
   compare the replayed relic queue with a fresh run's bag and shop stock, cover
@@ -277,12 +288,16 @@ SEED3 as Act 3 loads. Leave the box collapsed for a normal Custom Run.
 
 Release notes are kept in the project's GitHub Releases.
 
-## Known limitations (v1.0.1)
+## Known limitations (v1.0.2)
 
 * **Multiplayer is intentionally unsupported.** A multiplayer Custom Run lobby
   shows the vanilla single-seed screen, multiplayer runs are never stitched, and
   a multiplayer run's end cannot touch a singleplayer active-run record.
 * **Act 1 is not regenerated** — it keeps the Custom Run seed (SEED1), including Neow.
+* Run History labels come from a record written when a stitched run ends with
+  this build. A run finished before that record existed, or ended while the mod
+  was disabled, still opens with the vanilla history screen; the game's own
+  history files are never edited.
 * The root seed follows the current stitched act and goes back to the run seed on
   an act without its own seed (for example Act 3 when ACT3 is blank).
 * A blank act that follows a stitched one gets the run seed back, but the run and
@@ -305,14 +320,15 @@ Release notes are kept in the project's GitHub Releases.
 * Achievements, leaderboards, replays, and single-seed sharing no longer describe
   the run accurately.
 * Continuing a run after a restart keeps Act 2/3 stitched only while the
-  matching per-save record still matches the save's run seed and start time, and
-  was written by the same mod/game line. Otherwise later acts fall back to the
-  vanilla single-seed generation and the panel reports the reason.
+  matching per-save record still matches the save's run seed and start time, was
+  written by mod 1.0.x, and was made on game v0.115.0 or newer. Otherwise later
+  acts fall back to the vanilla single-seed generation and the panel reports the
+  reason.
 * If a game update changes the run-start generation order, the startup
   self-check notices and the run falls back to map-only stitching with a visible
-  status line. If the game changes major/minor version, the whole mod disables
-  itself with a banner until it is updated.
-* Compiles against v0.114.0. A normal console-free playthrough of the 1.0 build
+  status line. Newer game builds are deliberately allowed as unverified instead
+  of disabling the mod; only a build older than v0.115.0 is refused.
+* Compiles against v0.115.0. A normal console-free playthrough of the 1.0.2 build
   is still worth doing before calling it release-final.
 
 ## Where to look first if it does not stitch

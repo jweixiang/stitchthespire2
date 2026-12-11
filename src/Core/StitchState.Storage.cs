@@ -1,5 +1,8 @@
 using System;
+using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using Godot;
 using MegaCrit.Sts2.Core.Saves;
@@ -77,6 +80,17 @@ internal static partial class StitchState
     /// in another profile can therefore never overwrite this profile's record.
     /// </summary>
     private static string ActiveRunPath => Path.Combine(Dir, $"active_run{CurrentProfileId()}.json");
+
+    /// <summary>
+    /// Per-act seeds for finished runs, keyed by the run-history entry's start
+    /// time. Kept per profile because the game's history directory is per
+    /// profile too. Unlike the active-run record this file is never deleted at
+    /// run end: the history screen needs it afterwards.
+    /// </summary>
+    private static string HistorySeedsPath => Path.Combine(Dir, $"history_seeds{CurrentProfileId()}.json");
+
+    /// <summary>How many finished-run records to keep; older entries are pruned first.</summary>
+    private const int HistorySeedLimit = 300;
 
     private static int CurrentProfileId() => ProfileIdOverride ?? _profileId;
 
@@ -204,9 +218,10 @@ internal static partial class StitchState
     }
 
     /// <summary>
-    /// A record is only adopted when it has this build's schema and was written
-    /// by this mod line and this game line. Anything else is refused rather
-    /// than guessed at.
+    /// A record is only adopted when it has this build's schema, was written by
+    /// this mod line and on a game build this release still supports (v0.115.0 or
+    /// newer). A record from an older, unsupported build is refused rather than
+    /// guessed at.
     /// </summary>
     internal static bool TryValidateRecord(StitchActiveRunFile file, out string reason)
     {
@@ -218,14 +233,14 @@ internal static partial class StitchState
             return false;
         }
 
-        if (!VersionTextsMatch(file.GameVersion, ModHealth.GameVersion))
+        if (!ModHealth.IsSupportedVersion(file.GameVersion))
         {
             reason =
-                $"the record was made on game v{file.GameVersion}, and this is v{ModHealth.GameVersion}";
+                $"the record was made on game v{file.GameVersion}, which is older than the supported v{ModHealth.MinimumGameVersion}";
             return false;
         }
 
-        if (!VersionTextsMatch(file.ModVersion, ModHealth.ModVersion))
+        if (!ModVersionsMatch(file.ModVersion, ModHealth.ModVersion))
         {
             reason =
                 $"the record was made by mod {file.ModVersion}, and this is {ModHealth.ModVersion}";
@@ -236,11 +251,11 @@ internal static partial class StitchState
     }
 
     /// <summary>
-    /// Compares the major/minor part of two version strings. A missing value is
-    /// accepted (a game build whose version could not be read); a patch-level
-    /// difference is accepted too.
+    /// Compares the major/minor part of two mod version strings, so a patch
+    /// release can still read records written by the previous patch. A missing
+    /// or unparsable value is accepted.
     /// </summary>
-    private static bool VersionTextsMatch(string? stored, string? current)
+    private static bool ModVersionsMatch(string? stored, string? current)
     {
         if (string.IsNullOrWhiteSpace(stored) || string.IsNullOrWhiteSpace(current))
         {
@@ -255,6 +270,94 @@ internal static partial class StitchState
 
         return storedMajor == currentMajor && storedMinor == currentMinor;
     }
+
+    /// <summary>
+    /// Adds or replaces the per-act seed record of one finished run. The record
+    /// is keyed by start time because that is the name of the game's history
+    /// file (`&lt;start_time&gt;.run`), so the history screen can find it later
+    /// without parsing or modifying that file.
+    /// </summary>
+    private static void PersistHistorySeedsEntry(StitchHistorySeedsEntry entry)
+    {
+        try
+        {
+            StitchHistorySeedsFile file = ReadHistorySeedsFile() ?? new StitchHistorySeedsFile();
+            file.Schema = StitchHistorySeedsFile.SchemaVersion;
+            file.Entries ??= new Dictionary<string, StitchHistorySeedsEntry>();
+
+            string key = HistoryKey(entry.StartTime);
+            file.Entries[key] = entry;
+
+            if (file.Entries.Count > HistorySeedLimit)
+            {
+                // Keep the newest entries. The run history itself is capped by
+                // the game's cloud-save rules, so a much larger map only hides
+                // records that can never be opened again.
+                string[] stale = file.Entries.Values
+                    .OrderByDescending(e => e.StartTime)
+                    .Skip(HistorySeedLimit)
+                    .Select(e => HistoryKey(e.StartTime))
+                    .ToArray();
+                foreach (string staleKey in stale)
+                {
+                    file.Entries.Remove(staleKey);
+                }
+            }
+
+            WriteJson(HistorySeedsPath, file);
+        }
+        catch (Exception e)
+        {
+            Warn($"[StitchtheSpire2] could not persist the run-history seeds: {e.Message}");
+        }
+    }
+
+    /// <summary>The per-act seed record of the history entry that started at <paramref name="startTime"/>.</summary>
+    private static bool TryReadHistorySeedsEntry(long startTime, out StitchHistorySeedsEntry entry)
+    {
+        entry = null!;
+        if (startTime == 0)
+        {
+            return false;
+        }
+
+        StitchHistorySeedsFile? file = ReadHistorySeedsFile();
+        if (file == null ||
+            file.Schema != StitchHistorySeedsFile.SchemaVersion ||
+            file.Entries == null)
+        {
+            return false;
+        }
+
+        if (file.Entries.TryGetValue(HistoryKey(startTime), out StitchHistorySeedsEntry? found) &&
+            found != null)
+        {
+            entry = found;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static StitchHistorySeedsFile? ReadHistorySeedsFile()
+    {
+        try
+        {
+            string path = HistorySeedsPath;
+            if (!File.Exists(path))
+            {
+                return null;
+            }
+            return JsonSerializer.Deserialize<StitchHistorySeedsFile>(File.ReadAllText(path));
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string HistoryKey(long startTime) =>
+        startTime.ToString(CultureInfo.InvariantCulture);
 
     private static StitchActiveRunFile? ReadActiveRunFile(string path)
     {

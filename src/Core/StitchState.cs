@@ -4,6 +4,7 @@ using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Runs;
+using MegaCrit.Sts2.Core.Saves;
 
 namespace StitchtheSpire2.Core;
 
@@ -443,6 +444,102 @@ internal static partial class StitchState
         {
             PersistActiveRun();
         }
+    }
+
+    /// <summary>
+    /// Called just after the game has written a run-history entry. The game's
+    /// history record keeps only the run seed, so copy this run's effective
+    /// per-act seeds into the mod's own history store while the active record
+    /// (or the player's memory of this run) is still available.
+    ///
+    /// A run with no per-act seed at all is not recorded: its history screen
+    /// stays vanilla instead of repeating the same run seed on every act.
+    /// </summary>
+    internal static void RecordHistorySeeds(SerializableRun run)
+    {
+        if (!_enabled || run == null || !run.IsCustomGame || run.StartTime == 0)
+        {
+            return;
+        }
+
+        string runSeed = run.SerializableRng?.Seed ?? "";
+        if (string.IsNullOrEmpty(runSeed))
+        {
+            return;
+        }
+
+        string[] seeds = new string[ActCount];
+        bool found = false;
+
+        // Normal run end: this session still owns the run, so the in-memory
+        // snapshot is authoritative. Main-menu abandon after a restart has no
+        // in-memory run; the per-profile active record still has the seeds.
+        if (_runStitches &&
+            string.Equals(_key, runSeed, StringComparison.Ordinal) &&
+            (_startTime == 0 || run.StartTime == 0 || _startTime == run.StartTime))
+        {
+            Array.Copy(ActiveSeeds, seeds, ActCount);
+            found = true;
+        }
+        else
+        {
+            StitchActiveRunFile? file = FindMatchingActiveRun(runSeed, run.StartTime);
+            if (file != null && TryValidateRecord(file, out _))
+            {
+                seeds[0] = file.Act1 ?? "";
+                seeds[1] = file.Act2 ?? "";
+                seeds[2] = file.Act3 ?? "";
+                found = true;
+            }
+        }
+
+        if (!found ||
+            (string.IsNullOrWhiteSpace(seeds[1]) && string.IsNullOrWhiteSpace(seeds[2])))
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(seeds[0]))
+        {
+            seeds[0] = runSeed;
+        }
+
+        // An act without its own seed runs on the run seed (the mod restores the
+        // root seed for it), so record that effective seed for every act.
+        string act2 = string.IsNullOrWhiteSpace(seeds[1]) ? runSeed : seeds[1];
+        string act3 = string.IsNullOrWhiteSpace(seeds[2]) ? runSeed : seeds[2];
+
+        PersistHistorySeedsEntry(new StitchHistorySeedsEntry
+        {
+            StartTime = run.StartTime,
+            RunSeed = runSeed,
+            Act1 = seeds[0],
+            Act2 = act2,
+            Act3 = act3,
+            RecordedAt = DateTimeOffset.Now.ToString("O")
+        });
+
+        ModLog.Info($"[StitchtheSpire2] recorded run-history seeds for start time {run.StartTime}");
+    }
+
+    /// <summary>
+    /// The per-act seeds of a finished run, looked up by the start time that the
+    /// game uses as its run-history file name. False when this run was never
+    /// stitched, so the history screen can leave vanilla runs untouched.
+    /// </summary>
+    public static bool TryGetHistorySeeds(long startTime, out string[] seeds)
+    {
+        seeds = new string[ActCount];
+        if (!TryReadHistorySeedsEntry(startTime, out StitchHistorySeedsEntry entry))
+        {
+            return false;
+        }
+
+        string runSeed = entry.RunSeed ?? "";
+        seeds[0] = string.IsNullOrEmpty(entry.Act1) ? runSeed : entry.Act1;
+        seeds[1] = string.IsNullOrEmpty(entry.Act2) ? runSeed : entry.Act2;
+        seeds[2] = string.IsNullOrEmpty(entry.Act3) ? runSeed : entry.Act3;
+        return !string.IsNullOrEmpty(seeds[0]);
     }
 
     /// <summary>

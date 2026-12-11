@@ -16,9 +16,16 @@ internal enum ModHealthState
 
 internal enum GameVersionVerdict
 {
+    /// <summary>The build is the one this release was verified against.</summary>
     Ok,
-    PatchDrift,
+
+    /// <summary>The build is newer than the verified one; the mod stays enabled.</summary>
+    Unverified,
+
+    /// <summary>The build is older than the minimum this release supports.</summary>
     Unsupported,
+
+    /// <summary>The version text could not be read or parsed; the gate is skipped.</summary>
     Unknown
 }
 
@@ -38,14 +45,15 @@ internal readonly record struct FieldRequirement(
 
 /// <summary>
 /// 1.0 startup guard. The mod is only allowed to stitch when every patch it
-/// needs is actually attached and the game build is one it was tested against.
+/// needs is actually attached and the game build is inside the supported range
+/// (v0.115.0 or newer; the verified build is only the reference point).
 ///
 /// Without this guard a failed patch only produced a log line while the rest of the mod
 /// kept running, so a game update could leave a half-applied mod (for example
 /// the map stitched but the act transition not). The guard turns that into one
 /// deliberate state:
 ///
-/// * <see cref="ModHealthState.Ok"/> — everything attached, tested build;
+/// * <see cref="ModHealthState.Ok"/> — everything attached, supported build;
 /// * <see cref="ModHealthState.Degraded"/> — only cosmetic/optional hooks are
 ///   missing (seed readout, quit hook, focus wiring); stitching still works;
 /// * <see cref="ModHealthState.Disabled"/> — a required hook or the game
@@ -60,8 +68,16 @@ internal static class ModHealth
     /// </summary>
     public static readonly string ModVersion = ReadModVersion();
 
+    /// <summary>
+    /// The oldest game build this release supports. Everything at or above it is
+    /// allowed to stitch: the startup guard treats newer builds as unverified
+    /// (a warning) rather than unsupported, so a game update does not need a mod
+    /// update by itself. The required hook/field checks remain the real gate.
+    /// </summary>
+    public const string MinimumGameVersion = "0.115.0";
+
     /// <summary>The game build this release was compiled and verified against.</summary>
-    public const string TestedGameVersion = "0.114.0";
+    public const string TestedGameVersion = "0.115.0";
 
     public static ModHealthState State { get; private set; } = ModHealthState.Ok;
 
@@ -104,13 +120,13 @@ internal static class ModHealth
 
     public static void CheckGameVersion(string gameVersion)
     {
-        GameVersionVerdict verdict = CompareGameVersion(gameVersion, TestedGameVersion, out string detail);
+        GameVersionVerdict verdict = CompareGameVersion(gameVersion, out string detail);
         switch (verdict)
         {
             case GameVersionVerdict.Unsupported:
                 Disable(detail);
                 return;
-            case GameVersionVerdict.PatchDrift:
+            case GameVersionVerdict.Unverified:
             case GameVersionVerdict.Unknown:
                 ModLog.Warn("[StitchtheSpire2] " + detail);
                 return;
@@ -118,13 +134,14 @@ internal static class ModHealth
     }
 
     /// <summary>
-    /// Compares the live game version with the tested one. A different
-    /// major/minor disables the mod (the generation order is version specific);
-    /// a different patch level only warns.
+    /// Compares the live game version with the supported range. Version text at
+    /// or above <see cref="MinimumGameVersion"/> is accepted: the verified build
+    /// only produces <see cref="GameVersionVerdict.Ok"/>, a newer one produces
+    /// <see cref="GameVersionVerdict.Unverified"/> (still enabled, one warning),
+    /// and only a build older than the minimum disables the mod.
     /// </summary>
     public static GameVersionVerdict CompareGameVersion(
         string? gameVersion,
-        string testedVersion,
         out string detail)
     {
         detail = "";
@@ -136,27 +153,60 @@ internal static class ModHealth
         }
 
         if (!TryParseVersion(gameVersion, out int gMajor, out int gMinor, out int gPatch) ||
-            !TryParseVersion(testedVersion, out int tMajor, out int tMinor, out int tPatch))
+            !TryParseVersion(MinimumGameVersion, out int minMajor, out int minMinor, out int minPatch) ||
+            !TryParseVersion(TestedGameVersion, out int tMajor, out int tMinor, out int tPatch))
         {
             detail = $"the game version '{gameVersion}' could not be parsed; the version gate is skipped";
             return GameVersionVerdict.Unknown;
         }
 
-        if (gMajor != tMajor || gMinor != tMinor)
+        if (CompareVersionParts(gMajor, gMinor, gPatch, minMajor, minMinor, minPatch) < 0)
         {
-            detail = $"game v{gameVersion} is not supported (this release targets v{testedVersion}); " +
-                     "stitching is disabled until the mod is updated";
+            detail = $"game v{gameVersion} is older than the minimum supported v{MinimumGameVersion}; " +
+                     "stitching is disabled until the game is updated";
             return GameVersionVerdict.Unsupported;
         }
 
-        if (gPatch != tPatch)
+        if (CompareVersionParts(gMajor, gMinor, gPatch, tMajor, tMinor, tPatch) == 0)
         {
-            detail = $"game v{gameVersion} differs from the tested v{testedVersion} at patch level; " +
-                     "stitching stays enabled, but room generation is unverified";
-            return GameVersionVerdict.PatchDrift;
+            return GameVersionVerdict.Ok;
         }
 
-        return GameVersionVerdict.Ok;
+        detail = $"game v{gameVersion} is newer than the verified v{TestedGameVersion}; " +
+                 "stitching stays enabled, but room generation on this build is unverified " +
+                 "(required hooks and fields are still checked)";
+        return GameVersionVerdict.Unverified;
+    }
+
+    /// <summary>True when the text is unreadable or parses to a version at or above the minimum.</summary>
+    public static bool IsSupportedVersion(string? version)
+    {
+        if (string.IsNullOrWhiteSpace(version))
+        {
+            // A record without a game version (or a game whose version could not
+            // be read) is accepted: the version gate was skipped when it was made.
+            return true;
+        }
+
+        if (!TryParseVersion(version, out int major, out int minor, out int patch) ||
+            !TryParseVersion(MinimumGameVersion, out int minMajor, out int minMinor, out int minPatch))
+        {
+            return true;
+        }
+
+        return CompareVersionParts(major, minor, patch, minMajor, minMinor, minPatch) >= 0;
+    }
+
+    private static int CompareVersionParts(int major, int minor, int patch, int otherMajor, int otherMinor, int otherPatch)
+    {
+        int compare = major.CompareTo(otherMajor);
+        if (compare != 0)
+        {
+            return compare;
+        }
+
+        compare = minor.CompareTo(otherMinor);
+        return compare != 0 ? compare : patch.CompareTo(otherPatch);
     }
 
     /// <summary>Checks that every required hook binding is actually present on its target.</summary>

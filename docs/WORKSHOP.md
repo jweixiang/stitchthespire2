@@ -29,8 +29,22 @@ generated for that act:
 * the root seed, so event outcomes, encounter monster line-ups and monster AI
   follow the act too.
 
+After a stitched run ends, Run History labels each act's row with the seed that
+act actually used (Act 1 is the run seed; a blank act shows the run seed it fell
+back to). Normal and never-stitched runs keep the vanilla history screen.
+
 Collapse the box for a completely vanilla Custom Run. The box is hidden in
 multiplayer lobbies, and multiplayer runs are never modified.
+
+**1.0.2 highlights**
+
+* Run History now shows each act's effective seed on the left of that act's row.
+* Verified against Slay the Spire 2 **v0.115.0**. Newer game builds stay enabled
+  as unverified (hooks and fields are still checked); only builds older than
+  v0.115.0 are disabled.
+* An in-progress run started with mod 1.0.x on v0.115.0+ still Continues with its
+  Act 2/3 seeds. A record made on an older game build is refused instead of
+  guessed at.
 
 **1.0 highlights**
 
@@ -57,7 +71,8 @@ multiplayer lobbies, and multiplayer runs are never modified.
 * Multiplayer is not supported.
 * Exact room matching assumes the same unlocks; a seed shared between profiles
   with different unlocks can roll different rooms.
-* Only tested against Slay the Spire 2 v0.114.0.
+* Only tested against Slay the Spire 2 v0.115.0; newer builds are allowed as
+  unverified, older builds are disabled.
 
 ## Long description (简体中文)
 
@@ -75,7 +90,17 @@ multiplayer lobbies, and multiplayer runs are never modified.
 * 遗物队列，因此该幕的商店进货与遗物奖励来自种子 N，而不是接着上一幕的队列；
 * 根种子，因此事件结果、遭遇内怪物阵容、怪物 AI 也跟随该幕。
 
+拼接对局结束后，历史记录会在每一幕对应行的左侧显示该幕实际使用的种子（第一幕为本局种子；没有独立种子的幕显示它回退到的本局种子）。普通对局和从未拼接过的对局保持原版历史界面。
+
 收起面板就是完全原版的自定义模式；多人模式下不显示面板，也不会改动任何东西。
+
+**1.0.2 主要改进**
+
+* 历史记录现在会在每一幕对应行的左侧显示该幕实际使用的种子。
+* 已在 Slay the Spire 2 **v0.115.0** 上验证。更新的游戏构建会放行并标记为未验证（hook 与字段仍会校验）；
+  低于 v0.115.0 的构建才会停用模组。
+* 在 v0.115.0+ 上用模组 1.0.x 开始、尚未结束的对局，继续时仍会保留第二/三幕的拼接种子；
+  由更旧游戏版本写下的记录会被拒绝，而不是猜测继续。
 
 **1.0 主要改进**
 
@@ -95,7 +120,40 @@ multiplayer lobbies, and multiplayer runs are never modified.
   它的第一幕已经消耗过同一个队列。宝箱沿用本局自己的共享遗物包。
 * 不支持多人。
 * 精确匹配房间要求解锁进度一致；不同解锁进度的存档之间分享同一个种子可能抽到不同房间。
-* 仅适配 Slay the Spire 2 v0.114.0。
+* 仅验证过 Slay the Spire 2 v0.115.0；更新的构建会放行并标记为未验证，更旧的构建会停用。
+
+## Workshop change notes (1.0.2)
+
+Short text for the Workshop "Change Notes" field.
+
+English:
+
+```text
+1.0.2
+- Run History now shows each act's effective seed on the left of that act's row.
+  Act 1 is the run seed; an act without its own seed shows the run seed it falls
+  back to. Only stitched runs get labels; normal runs and older histories stay
+  vanilla, and the game's own history files are never modified.
+- Updated for Slay the Spire 2 v0.115.0. Newer builds stay enabled as unverified;
+  only builds older than v0.115.0 are disabled.
+- Mod 1.0.x Continue records made on v0.115.0+ still keep Act 2/3 stitched.
+  Records from older game builds are refused, so restart that run.
+- 208 offline checks pass.
+```
+
+简体中文：
+
+```text
+1.0.2
+- 历史记录会在每一幕对应行的左侧显示该幕实际使用的种子。第一幕是本局种子；
+  没有独立种子的幕显示它回退到的本局种子。只有拼接过的对局显示标签，普通对局
+  和旧版本留下的历史记录保持原版；游戏自己的历史文件不会被修改。
+- 适配 Slay the Spire 2 v0.115.0。更新的构建会放行并标记为未验证，只有低于
+  v0.115.0 的构建会停用模组。
+- 在 v0.115.0+ 上用模组 1.0.x 写下的继续游戏记录仍能保持第二/三幕拼接；由更旧
+  游戏版本写下的记录会被拒绝，需要重新开始那一局。
+- 208 项离线检查通过。
+```
 
 ## Tags / metadata
 

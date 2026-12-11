@@ -77,7 +77,7 @@ never rebuilt. It is now rebuilt for every stitched act.
 - In-game acceptance is tracked in `docs/TEST-MATRIX.md`; row 15 covers this fix
   (an Act 1 shop followed by an Act 2 shop).
 
-**SHA-256** `5fa79e7202ebc3493255a03f908d1c65400fafd45716a958eeaad3eab2fb6a95  StitchtheSpire2-1.0.1.zip`
+**SHA-256** `42ef9f5932097f96792c84200074d831849bc5f58ce645f8c4c883146ba16618  StitchtheSpire2-1.0.1.zip`
 
 MIT licensed. Bug reports and seed reports are welcome in Issues.
 
@@ -120,7 +120,7 @@ MIT licensed. Bug reports and seed reports are welcome in Issues.
 
 需要 **Slay the Spire 2 v0.114.0（beta 分支）**；版本不符时模组会整体停用并在界面说明。仅支持单人自定义模式。
 
-**校验和（SHA-256）** `5fa79e7202ebc3493255a03f908d1c65400fafd45716a958eeaad3eab2fb6a95  StitchtheSpire2-1.0.1.zip`
+**校验和（SHA-256）** `42ef9f5932097f96792c84200074d831849bc5f58ce645f8c4c883146ba16618  StitchtheSpire2-1.0.1.zip`
 
 MIT 许可。问题与种子报告欢迎提到 Issues。
 
