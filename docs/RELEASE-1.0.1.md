@@ -2,50 +2,47 @@
 
 ![Stitch the Spire 2](https://raw.githubusercontent.com/jweixiang/stitchthespire2/v1.0.1/docs/preview-512.png)
 
-**1.0.1: Act 2 and Act 3 draw their shops and relic rewards from the act's seed.**
-In 1.0.0 an Act 2 shop rolled the rarities of SEED2 but sold the relics that
-were next in Act 1's relic queue — the queue was filled once at run start and
-never rebuilt. It is now rebuilt for every stitched act.
+**In 1.0.1, shops and relic rewards in Acts 2 and 3 use that act's seed.**
+
+In 1.0.0, an Act 2 shop used SEED2 to pick rarities but still sold the next
+relics in Act 1's queue. The game filled the queue once at the start of the
+run. The mod now rebuilds it for each stitched act.
 
 ## What changed in 1.0.1
 
-- **The relic queue follows the act.** Vanilla fills each player's
-  `RelicGrabBag` once, at run start, and then uses that one queue for the whole
-  run: relic rewards pull from the front of a rarity's deque, shops from the
-  back, and a pulled relic is removed. Reseeding `PlayerRng.Shops` — what 1.0.0
-  did at an act transition — only changed the rarities a shop rolled, never the
-  relics. A stitched act now installs the queue that the same `up_front` replay
-  that generates its rooms reconstructs for that seed (the queue a run of that
-  seed starts with), then drops the relics the player already owns, has already
-  been offered, or has lost, so nothing is offered twice in one run.
-- **Act 2/3 shops and relic rewards now behave like "Act 1 of that seed".**
-  The act's shops draw from the back of seed N's queues and its relic rewards
-  from the front, minus what this run has already consumed.
-- **A blank act after a stitched one gets the run seed's queue back**, so Act 3
-  no longer keeps selling what seed 2 left.
-- Nothing else changes: maps, events, encounters, bosses, Ancients, the root
-  seed and the stream reseeding are as in 1.0.0, and Act 1 is untouched.
+- The game fills each player's `RelicGrabBag` once per run. Relic rewards
+  draw from the front of the queue for each rarity and shops draw from the
+  back. Each draw removes the relic. In 1.0.0, reseeding `PlayerRng.Shops`
+  changed only the rarities. Now the same `up_front` replay that generates
+  the rooms also rebuilds the seed's starting queue. To avoid repeat offers,
+  the mod removes relics you own, have been offered or have lost.
+- Shops and relic rewards in Acts 2 and 3 work like "Act 1 of that seed".
+  Shops draw from the back of seed N's queues and rewards from the front,
+  skipping relics already used in this run.
+- Leave Act 3 blank after stitching Act 2 and the mod restores the run
+  seed's queue. Act 3 shops won't keep selling what's left from seed 2.
+- Maps, events, encounters, bosses, Ancients, the root seed and RNG stream
+  resets work as in 1.0.0. Act 1 stays unchanged.
 
 ## Upgrade notes
 
-- No save or record format change: `active_runN.json` stays schema 1, and a
-  record written by 1.0.0 is still accepted (same major/minor), so Continue
-  keeps stitching.
-- A run that is already in Act 2 or Act 3 when you upgrade keeps the queue its
-  save holds until the next act transition. Act 3 has no further transition, so
-  that run finishes on the old queue.
-- Shops you already visited are not retroactively changed.
-- Relic stocks differ from 1.0.0 by design; when reproducing a seed, use 1.0.1.
-- The relic-queue step is the only part that reflects two extra private fields
-  (`RelicGrabBag._deques`, `RelicGrabBag._originalRelics`). If a future game
-  build renames them, the mod stays enabled and only skips that step
-  (`health: degraded` in the log); maps, rooms and seeds keep stitching.
+- The save and record formats are unchanged. `active_runN.json` still uses
+  schema 1. Version 1.0.0 has the same major and minor version numbers,
+  so Continue accepts its records and keeps stitching.
+- If you upgrade during Act 2, the saved queue stays in use until Act 3.
+  If you're already in Act 3, you'll finish the run with the old queue.
+- Shops you've visited stay as they were.
+- Relic stock differs from 1.0.0 by design. Use 1.0.1 to reproduce a seed.
+- Only the relic queue needs the two extra private fields
+  (`RelicGrabBag._deques` and `RelicGrabBag._originalRelics`). If a game
+  update renames them, the mod skips the queue change and logs
+  `health: degraded`. Maps, rooms and seeds still work.
 
 ## What it still cannot do
 
-- A stitched act's shop cannot match a real seed-N run relic for relic: that
-  run's Act 1 would have consumed part of the same queue, and the mod only knows
-  what this run consumed. It gets as close as the history allows.
+- Shops can't match a fresh run with seed N relic for relic. That run
+  would have drawn from the queue during Act 1. The mod can only account
+  for the relics used in your current run.
 - Treasure chests are unchanged: they draw from the run-wide
   `RunState.SharedRelicGrabBag`, which keeps the run's own history.
 - Act 1 is not regenerated (it keeps SEED1, including Neow); its relic rewards,
@@ -62,20 +59,20 @@ never rebuilt. It is now rebuilt for every stitched act.
 
 ## Requirements
 
-- **Slay the Spire 2 v0.114.0, beta branch.** On a major/minor mismatch the mod
-  disables itself with an on-screen banner instead of half-working.
+- **Slay the Spire 2 v0.114.0, beta branch.** If the major or minor version
+  differs, the mod disables itself and displays a banner.
 - **Singleplayer Custom Run.** Standard runs, dailies, Blitz, Dread and
   multiplayer are untouched.
 
 ## Verification
 
 - `dotnet build -c Release`: 0 warnings, 0 errors.
-- 179 offline checks via `./scripts/verify.ps1`, 12 of them new for the relic
-  queue: the replayed queue vs. a fresh run's bag, shop stock vs. a fresh run's
-  shop, the run-seed restore on a blank act, the owned/seen exclusions and
-  idempotency.
-- In-game acceptance is tracked in `docs/TEST-MATRIX.md`; row 15 covers this fix
-  (an Act 1 shop followed by an Act 2 shop).
+- `./scripts/verify.ps1` runs 179 offline checks. The 12 new checks compare
+  the rebuilt queue and shop stock with a fresh run, verify that a blank act
+  restores the run seed's queue, check exclusions for owned and seen relics,
+  and confirm that installing the queue twice gives the same result.
+- Row 15 in `docs/TEST-MATRIX.md` covers the in-game check. Visit a shop
+  in Act 1 and another in Act 2.
 
 **SHA-256** `42ef9f5932097f96792c84200074d831849bc5f58ce645f8c4c883146ba16618  StitchtheSpire2-1.0.1.zip`
 
@@ -88,26 +85,26 @@ MIT licensed. Bug reports and seed reports are welcome in Issues.
 
 **单人自定义模式的「分幕种子」。** 对应 **Slay the Spire 2 v0.114.0（beta 分支）**。
 
-**1.0.1：第二、三幕的商店与遗物奖励改为来自该幕种子的遗物队列。** 1.0.0 里第二幕商店只是稀有度跟着 SEED2，货却是第一幕队列里接下来的那几件——抓包只在开局填一次，之后从不重建。现在每个拼接幕都会重建它。
+**从 1.0.1 起，第二、三幕的商店和遗物奖励都用该幕种子的遗物队列。** 在 1.0.0 里，第二幕商店按 SEED2 抽取稀有度，卖的却还是第一幕队列里剩下的遗物。因为原版只在开局时填一次队列，现在模组会在每次拼接时重建队列。
 
 ### 1.0.1 改了什么
 
-- **遗物队列跟随该幕。** 原版只在开局填一次每个玩家的 `RelicGrabBag`，之后整局共用：遗物奖励从所属稀有度队列的队首取，商店从队尾取，取走即删除。1.0.0 在进幕时只重设了 `PlayerRng.Shops`，那只会改变商店掷出的稀有度，不会改变具体遗物。现在拼接幕会装入「用该种子开一局」开局时的那一份队列（与生成该幕房间用的是同一次 `up_front` 重放），并剔除玩家已拥有、已提供过、已失去的遗物，所以同一局内不会有遗物被提供两次。
-- **第二、三幕的商店与遗物奖励等价于「该种子的第一幕」**：商店从种子 N 队列的队尾取货，遗物奖励从队首取货，只是跳过本局已经消耗掉的部分。
-- **拼接幕之后留空的幕会拿回本局种子的队列**，第三幕不会再接着卖第二幕种子剩下的货。
-- 其余不变：地图、事件、遭遇、首领、先古之民、根种子与随机流重设都与 1.0.0 相同，第一幕不受影响。
+- 原版开局时会为每位玩家填充一次 `RelicGrabBag`。整局游戏中，遗物奖励从对应稀有度的队首取，商店从队尾取，取走后就移出队列。1.0.0 切幕时只重设 `PlayerRng.Shops`，因此只影响商店的稀有度。现在，模组会在重放 `up_front` 生成房间时重建该种子的初始遗物队列，再剔除你已拥有、本局已提供过或你已失去的遗物，避免重复提供。
+- 第二、三幕的商店和遗物奖励相当于从「该种子的第一幕」开始取遗物。商店从种子 N 的队尾取，奖励从队首取，跳过本局已消耗的部分。
+- 如果第二幕用了独立种子，第三幕留空，第三幕就会恢复本局种子的队列。商店不会接着卖第二幕剩下的货。
+- 地图、事件、遭遇、首领、先古之民、根种子和随机流的重设方式都与 1.0.0 相同。第一幕不受影响。
 
 ### 升级说明
 
-- 存档与记录格式没变：`active_runN.json` 仍是 schema 1，1.0.0 写下的记录仍会被接受（主/次版本相同），继续游戏照常拼接。
-- 升级时已经处在第二幕或第三幕的存档，会保留存档里那份队列，直到下一次进幕；第三幕没有下一次进幕，所以那一局会用旧队列打完。
-- 已经逛过的商店不会追溯改变。
-- 遗物货架与 1.0.0 不同是预期行为；要复现同一个种子，请用 1.0.1。
-- 只有遗物队列这一步额外反射两个私有字段（`RelicGrabBag._deques`、`RelicGrabBag._originalRelics`）。游戏以后若改掉它们，模组仍会正常运行，只跳过这一步（日志里是 `health: degraded`），地图、房间和种子照常拼接。
+- 存档和记录格式不变，`active_runN.json` 仍使用 schema 1。由于主、次版本号相同，模组仍能读取 1.0.0 的记录，继续游戏时照常拼接。
+- 如果升级时已在第二幕，进入第三幕时才会更换队列。如果已在第三幕，本局就会沿用旧队列直到结束。
+- 已经逛过的商店保持原样。
+- 商店里的遗物和 1.0.0 不同，属于预期变化。要复现同一个种子，请用 1.0.1。
+- 只有重建遗物队列时才需要通过反射访问两个额外的私有字段（`RelicGrabBag._deques`、`RelicGrabBag._originalRelics`）。如果游戏更新后改了字段名，模组会跳过这一步，并在日志里写入 `health: degraded`。地图、房间和种子仍会照常拼接。
 
 ### 仍然做不到
 
-- 拼接幕的商店无法与「真正用种子 N 开一局」的第 N 幕逐件一致：那一局的第一幕已经消耗过同一个队列，而模组只知道本局消耗了什么。它只能尽量贴近历史。
+- 如果从头用种子 N 开局，第一幕就会用掉队列里的一部分遗物。模组只能根据你在本局用过的遗物调整队列，所以第 N 幕商店里的遗物无法逐件匹配。
 - 宝箱不变：它用的是整局共享的 `RunState.SharedRelicGrabBag`，沿用本局自己的历史。
 - 第一幕不会重新生成（仍是 SEED1，含涅奥）；第一幕的遗物奖励、卡牌奖励概率和已见过的事件跟随本局历史。
 - 不支持多人；精确匹配房间仍要求解锁进度一致。
@@ -122,6 +119,6 @@ MIT licensed. Bug reports and seed reports are welcome in Issues.
 
 **校验和（SHA-256）** `42ef9f5932097f96792c84200074d831849bc5f58ce645f8c4c883146ba16618  StitchtheSpire2-1.0.1.zip`
 
-MIT 许可。问题与种子报告欢迎提到 Issues。
+采用 MIT 许可。欢迎在 Issues 里反馈问题或提交种子报告。
 
 </details>

@@ -6,51 +6,46 @@
 
 ## What changed in 1.0.2
 
-- **Run History labels each act with the seed it actually used.** When a
-  stitched run ends, the mod records its effective per-act seeds — Act 1 is the
-  run seed, and an act left blank records the run seed it falls back to. Opening
-  Run History then shows that seed to the left of the act's row. This works for
-  victory, death and abandon, including an abandon from the main menu.
-- **The game's own history files are not modified.** The seeds are kept in a
-  per-profile `history_seeds<N>.json`, keyed by the history entry's start time.
-  Normal runs and histories recorded before this build stay exactly vanilla.
-- **Game version support moved to v0.115.0.** This release is compiled and
-  verified against v0.115.0. A newer game build is allowed with a warning (the
-  required hooks and reflected fields are still checked); only a build older
-  than v0.115.0 disables the mod with the on-screen banner.
-- **Continue compatibility for 1.0.x runs.** An in-progress run whose
-  `active_runN.json` was written by mod 1.0.x on game v0.115.0 or newer is still
-  accepted, so Act 2/3 keep stitching after the update. `active_runN.json` stays
-  schema 1. A record made on an older game build is refused rather than guessed
-  at.
-- Nothing else changes: maps, events, encounters, bosses, Ancients, the root
-  seed, the relic queue and the startup self-check behave as in 1.0.1.
+- **Run History shows the seed to the left of each act.** Act 1 and any act
+  left blank show the run seed. The mod records the seeds when you win,
+  die or abandon a stitched run, including from the main menu.
+- The game keeps its original history files. The mod stores seeds separately
+  for each profile in `history_seeds<N>.json`, indexed by the run's start time.
+  Normal runs and older history entries keep their original display.
+- This release was built and verified against **v0.115.0**. Newer game
+  versions trigger a warning and still go through the required hook and
+  field checks. Older versions disable the mod and display a banner.
+- Continue accepts `active_runN.json` records written by mod 1.0.x on game
+  v0.115.0 or later. Acts 2 and 3 keep their seeds after the update.
+  `active_runN.json` still uses schema 1. The mod rejects records from
+  older game versions.
+- Maps, events, encounters, bosses, Ancients, the root seed, the relic queue
+  and the startup check work as in 1.0.1.
 
 ## Upgrade notes
 
-- No save or record format change: `active_runN.json` is still schema 1, and
-  mod 1.0.x records on v0.115.0+ are accepted.
-- Run histories created before 1.0.2 do not have a per-act seed record. They
-  open with the normal vanilla history screen; the game history file never
-  contained the other acts' seeds, so they cannot be reconstructed.
-- A stitched run saved on game v0.114.0 has a record from a build this release
-  no longer supports. After the game update that run falls back to vanilla
-  unless it is restarted; finish or restart it before upgrading if it matters.
-- History labels are cosmetic. They do not change the run, the replay, the
-  leaderboard or the record used by Continue.
-- On a newer game build the mod stays enabled as unverified. The run-start
-  self-check still protects the run: if the generation order changed, the run
-  falls back to map-only stitching and the panel says so.
+- The save and record formats are unchanged. `active_runN.json` still uses
+  schema 1 and accepts records from mod 1.0.x on game v0.115.0+.
+- Runs that ended before 1.0.2 have no per-act seed record. Run History
+  displays them as before. The game never saved the other seeds in its
+  history file, so the mod can't recover them.
+- If you want to keep the per-act seeds in a run saved on v0.114.0, finish
+  or restart it before upgrading. This release no longer accepts that game's
+  seed records, so continuing the old save after the update uses one seed.
+- History labels don't affect the run, replay, leaderboard or Continue record.
+- Newer game versions can run the mod but remain unverified. If the order
+  of generation changes, the startup check limits stitching to maps and
+  the panel explains why.
 
 ## What it still cannot do
 
 - Act 1 is not regenerated (it keeps SEED1, including Neow); its relic rewards,
   card-reward odds and already-seen events follow the run's history.
-- A blank act after a stitched one gets the run seed back, but its run/player
-  streams restart from the beginning of that seed instead of continuing where a
-  never-stitched run would be.
-- A stitched act's shops and relic rewards get as close to a real seed-N run as
-  the run's own history allows, but not relic for relic.
+- If you leave an act blank after a stitched act, the game returns to the
+  run seed. The run and player RNG streams restart at the beginning of
+  that seed. They can't resume where a single-seed run would be.
+- The mod accounts for the relics used in this run. Shops and relic rewards
+  can't match a fresh run with seed N item for item.
 - Multiplayer is not supported. Exact room matching still assumes the same
   unlocks.
 
@@ -72,12 +67,11 @@
 ## Verification
 
 - `dotnet build -c Release`: 0 warnings, 0 errors.
-- 208 offline checks via `./scripts/verify.ps1`, 29 more than 1.0.1. They cover
-  the new history-seed store, the v0.115.0 version gate and continue-record
-  rules, and the two new history hook bindings, in addition to the existing
-  replay, relic-queue and seed-file checks.
-- In-game acceptance is tracked in `docs/TEST-MATRIX.md`; row 16 covers the
-  Run History labels.
+- `./scripts/verify.ps1` runs 208 offline checks, 29 more than 1.0.1.
+  The new checks cover history seed storage, the v0.115.0 version check,
+  Continue compatibility and both history hooks. The existing replay,
+  relic queue and seed file checks still run.
+- Row 16 of `docs/TEST-MATRIX.md` covers the Run History labels in game.
 
 **SHA-256** `e436206196b68c21f055d43e427189a07601fb31e92d535db4d83a2be6bb8ac1  StitchtheSpire2-1.0.2.zip`
 
@@ -94,25 +88,25 @@ MIT licensed. Bug reports and seed reports are welcome in Issues.
 
 ### 1.0.2 改了什么
 
-- **历史记录会在每一幕对应行的左侧显示该幕实际使用的种子。** 拼接对局结束后，模组记录该局每一幕实际生效的种子：第一幕是本局种子；留空的幕记录它回退到的本局种子。打开历史记录即可在对应幕行左侧看到。胜利、死亡、主动放弃都会记录，主菜单放弃存档也包括在内。
-- **不修改游戏自己的历史文件。** 种子存在按存档份隔离的 `history_seeds<N>.json` 里，键是历史记录的开始时间。普通对局和本版本之前结束的对局保持原版历史界面。
-- **游戏版本支持改为 v0.115.0。** 本次发布在 v0.115.0 上编译并验证；更新的游戏构建会放行并记录警告（必需 hook 与反射字段仍会校验），只有低于 v0.115.0 的构建才会用横幅停用模组。
-- **1.0.x 的对局可以继续。** 只要 `active_runN.json` 由模组 1.0.x 写在 v0.115.0 或更新的游戏上，继续游戏时仍会被接受，第二/三幕保持拼接；`active_runN.json` 仍是 schema 1。由更旧游戏版本写下的记录会被拒绝，而不是猜测继续。
-- 其余不变：地图、事件、遭遇、首领、先古之民、根种子、遗物队列和启动自检都与 1.0.1 相同。
+- **打开历史记录，就能在每一幕左侧看到实际使用的种子。** 第一幕和留空的幕都显示本局种子。拼接对局结束时，无论获胜、死亡还是主动放弃，模组都会记录种子。从主菜单放弃存档也会记录。
+- 模组按存档槽把种子单独保存在 `history_seeds<N>.json` 中，用对局开始时间查找记录，不会修改游戏的历史文件。普通对局和本版之前结束的对局仍按原版显示。
+- 本版在 **v0.115.0** 上编译并验证。更新的游戏版本可以运行，模组会记录警告，并照常检查必需的钩子和反射字段。低于 v0.115.0 时，模组会停用并显示横幅。
+- 如果 `active_runN.json` 是模组 1.0.x 在游戏 v0.115.0 或更高版本上写入的，继续游戏时第二、三幕仍能拼接。`active_runN.json` 继续使用 schema 1，不接受更早游戏版本的记录。
+- 地图、事件、遭遇、首领、先古之民、根种子、遗物队列和启动自检都与 1.0.1 相同。
 
 ### 升级说明
 
-- 存档与记录格式没变：`active_runN.json` 仍是 schema 1，v0.115.0+ 上由模组 1.0.x 写下的记录仍会被接受。
-- 1.0.2 之前结束的对局没有分幕种子记录，打开时仍是原版历史界面；游戏自己的历史文件里本来就没有其他幕的种子，无法事后补出。
-- 在游戏 v0.114.0 上保存的拼接对局，其记录来自本版本已不支持的游戏版本。游戏更新后那一局会回退为原版；在意的话请在更新前打完或重新开一局。
-- 历史记录里的种子只是显示，不改变对局、回放、排行榜，也不改变继续游戏使用的记录。
-- 在更新的游戏构建上，模组会以「未验证」状态放行；开局自检仍然有效：如果生成顺序变了，本局会回退为只拼地图并在面板说明。
+- 存档和记录格式不变。`active_runN.json` 仍使用 schema 1，兼容模组 1.0.x 在游戏 v0.115.0+ 上写入的记录。
+- 1.0.2 之前结束的对局没有分幕种子记录，历史界面仍按原版显示。游戏的历史文件没保存其他幕的种子，模组也就无法补回。
+- 本版不再支持游戏 v0.114.0 的分幕记录。如果想保留拼接效果，请在升级前打完这局或重新开局。更新游戏后继续旧存档，只会使用本局种子。
+- 历史记录中的种子标签只供查看，不影响对局、回放、排行榜或继续游戏时读取的记录。
+- 更新的游戏版本可以运行模组，但会标记为「未验证」。如果开局生成顺序变了，自检后本局将只拼地图，面板会说明原因。
 
 ### 仍然做不到
 
 - 不重新生成第一幕（仍是 SEED1，含涅奥）；第一幕的遗物奖励、卡牌奖励概率和已见过的事件跟随本局历史。
-- 拼接幕之后留空的幕会拿回本局种子，但它的 run 流与玩家流从该种子开头重新开始，而不是接着「从未拼接过的一局」当时的位置。
-- 拼接幕的商店与遗物奖励只能尽量贴近「真正用种子 N 开的一局」，无法逐件一致。
+- 如果上一幕用了独立种子，下一幕留空，本局和玩家的随机流都会从本局种子的起点重新开始，无法接回全程使用同一种子时的进度。
+- 商店和遗物奖励会尽量匹配从头用种子 N 开局的结果，但受本局经历影响，无法逐件一致。
 - 不支持多人；精确匹配房间仍要求解锁进度一致。
 
 ### 安装
@@ -121,16 +115,16 @@ MIT licensed. Bug reports and seed reports are welcome in Issues.
 2. 解压到 `Slay the Spire 2/mods/StitchtheSpire2/`（含 `StitchtheSpire2.dll` 与 `StitchtheSpire2.json`）。
 3. 覆盖 1.0.1 的文件，启动游戏。无依赖。
 
-需要 **Slay the Spire 2 v0.115.0 或更新版本**；验证过的构建是 v0.115.0，更新的构建会以未验证状态放行，更旧的构建会停用模组。仅支持单人自定义模式。
+需要 **Slay the Spire 2 v0.115.0 或更新版本**，仅支持单人自定义模式。已验证的游戏版本为 v0.115.0。更新的版本会标记为未验证，更早的版本会停用模组。
 
 ### 验证
 
 - `dotnet build -c Release`：0 警告、0 错误。
-- `./scripts/verify.ps1`：208 项离线检查全部 PASS，比 1.0.1 多 29 项，覆盖新的历史种子存储、v0.115.0 版本门槛与继续游戏记录规则，以及两个新的历史记录 hook 绑定；原有的重放、遗物队列和种子文件检查保留。
+- `./scripts/verify.ps1` 的 208 项离线检查全部通过，比 1.0.1 多 29 项。新增检查覆盖历史种子的保存、v0.115.0 版本校验、继续游戏时的记录兼容性，以及两个历史记录钩子的绑定。原有的重放、遗物队列和种子文件检查也都保留。
 - 游戏内验收见 `docs/TEST-MATRIX.md`，第 16 行覆盖历史记录里的分幕种子。
 
 **校验和（SHA-256）** `e436206196b68c21f055d43e427189a07601fb31e92d535db4d83a2be6bb8ac1  StitchtheSpire2-1.0.2.zip`
 
-MIT 许可。问题与种子报告欢迎提到 Issues。
+采用 MIT 许可。欢迎在 Issues 里反馈问题或提交种子报告。
 
 </details>

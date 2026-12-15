@@ -2,21 +2,21 @@
 
 ![Stitch the Spire 2](https://raw.githubusercontent.com/jweixiang/stitchthespire2/v1.0.0/docs/preview-512.png)
 
-Open Custom Run and click the small arrow above the seed field. The box expands
-into three rows — ACT1 / ACT2 / ACT3 — and each act gets its own seed. Act 1
-uses the normal Custom Run seed; just before Act 2 and Act 3 start, the mod
-installs what a run with that act's seed would have generated for that act:
+In Custom Run, click the arrow above the seed field to reveal three rows
+(ACT1 / ACT2 / ACT3). Enter a seed for each act. Act 1 uses the usual
+Custom Run seed. Before Acts 2 and 3 begin, the mod recreates what the
+game would have generated for each act had you started with its seed.
 
-- the act map, from the game's own `act_N_map` stream;
-- the events, in order;
-- normal and elite encounters;
-- the boss, including the A10 second boss;
-- the Ancient;
-- the root seed, so event outcomes, encounter monster line-ups and monster AI
-  follow that act too.
+- The map comes from the game's `act_N_map` stream.
+- Events appear in the same order.
+- Normal and elite encounters match the seed.
+- The boss matches, including the second boss on A10.
+- You meet the same Ancient.
+- The root seed changes too, so event outcomes, monster groups and
+  monster AI follow that act's seed.
 
-Collapse the box and the screen is vanilla again — and so is the run. Multiplayer
-lobbies keep the vanilla single-seed screen and are never modified.
+Collapse the panel to restore the original seed field and play a regular
+Custom Run. Multiplayer lobbies keep the single field and stay unchanged.
 
 ## Install
 
@@ -27,9 +27,9 @@ lobbies keep the vanilla single-seed screen and are never modified.
 
 ## Requirements
 
-- **Slay the Spire 2 v0.114.0, beta branch.** 0.114 is beta-only right now. On a
-  different build the mod disables itself and says so on screen instead of
-  half-working.
+- **Slay the Spire 2 v0.114.0, beta branch.** At release, 0.114 is only
+  available on the beta branch. On any other build, the mod disables
+  itself and explains why on screen.
 - **Singleplayer Custom Run.** Standard runs, dailies, Blitz, Dread and
   multiplayer are untouched.
 
@@ -43,13 +43,14 @@ lobbies keep the vanilla single-seed screen and are never modified.
 
 ## Failure behaviour
 
-1.0 treats "the patch did not install" as a state, not a half-working mod. A
-startup guard verifies every required hook and the private field the root seed
-is written through; if anything is missing, or the build is unsupported, the mod
-disables itself and shows a banner (the reason is always logged). If the
-room-replay self-check fails, that run falls back to map-only stitching and the
-panel says why — the verdict is saved with the run, so Continue does not
-re-trust it.
+At startup, 1.0 checks each required hook and the private field used to
+write the root seed. If the check finds a missing field or hook, or reports
+"the patch did not install", the mod disables itself and displays a banner.
+An unsupported build has the same effect. The log always records the reason.
+
+If the room replay check fails, only maps use per-act seeds for that run.
+The panel explains why, and the mod saves the result so the same restriction
+applies when you select Continue.
 
 ## Verified
 
@@ -66,18 +67,16 @@ MIT licensed. Bug reports and seed reports are welcome in Issues.
 <details>
 <summary>简体中文说明</summary>
 
-单人自定义模式的「分幕种子」。打开自定义模式，点种子框上方的小箭头，面板展开成
-ACT1 / ACT2 / ACT3 三行，给每一幕填不同的种子。第一幕仍是本局种子；进入第二、三幕前，
-模组会装入「用该幕种子开一局时，游戏为这一幕生成的内容」——地图、事件及其顺序、
-普通与精英遭遇、首领（含 A10 双首领）、先古之民，并切换根种子，让事件结果、
-遭遇阵容和怪物 AI 也跟随该幕。
+打开单人自定义模式，点种子输入框上方的小箭头，就能在 ACT1 / ACT2 / ACT3 三行里分别填写种子。
 
-收起面板即完全原版；多人模式不显示面板，也不会改动任何内容。
+第一幕沿用本局种子。进入第二、三幕时，模组会重现用该幕种子开局时的地图、事件及其顺序、普通与精英遭遇、首领（含 A10 双首领）和先古之民。根种子也会切换，事件结果、怪物组合和怪物 AI 随之改变。
 
-**需要 Slay the Spire 2 v0.114.0（beta 分支）。** 版本不符时模组会整体停用并在界面说明，
-而不是「只生效一半」。不支持多人；第一幕不会重新生成，所以遗物奖励、卡牌奖励稀有度
-和已见过的事件仍受第一幕历史影响。不同解锁进度的存档之间分享同一种子，可能抽到不同房间。
+收起面板再开局，整局都按原版规则进行。多人模式不显示面板，对局也不受影响。
 
-安装：解压到 `Slay the Spire 2/mods/StitchtheSpire2/`（含 dll 与 json），启动游戏后启用模组。
+**需要 Slay the Spire 2 v0.114.0（beta 分支）。** 版本不符时，模组会停用并在界面上说明原因。
+
+模组不支持多人模式，也不会重新生成第一幕。第一幕的遗物奖励、卡牌奖励稀有度和已见过的事件都会保留。如果两个存档的解锁进度不同，即使用同一个种子，也可能遇到不同的房间。
+
+解压后，确认 `Slay the Spire 2/mods/StitchtheSpire2/` 下有 dll 和 json 文件，然后启动游戏并启用模组。
 
 </details>

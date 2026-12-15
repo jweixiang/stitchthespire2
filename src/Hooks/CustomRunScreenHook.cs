@@ -49,6 +49,12 @@ internal sealed class CustomRunScreenHook : ModHook
             nameof(SeedPanel.OnMultiplayerInitialized));
 
         yield return Binding(
+            "NCustomRunScreen.GameModeChanged",
+            critical: true,
+            "GameModeChanged",
+            nameof(SeedPanel.OnModeChanged));
+
+        yield return Binding(
             "NCustomRunScreen.UpdateGameModeDropdownOptionsAndVisibility",
             critical: false,
             "UpdateGameModeDropdownOptionsAndVisibility",

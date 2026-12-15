@@ -1,6 +1,9 @@
 using System;
 using System.Reflection;
 using Godot;
+using MegaCrit.Sts2.Core.Multiplayer.Game;
+using MegaCrit.Sts2.Core.Nodes.Screens.CustomRun;
+using MegaCrit.Sts2.Core.Runs;
 using StitchtheSpire2.Core;
 
 namespace StitchtheSpire2.UI;
@@ -152,6 +155,12 @@ internal static class SeedPanel
                 return;
             }
 
+            if (__instance is NCustomRunScreen screen && screen.Lobby.GameMode != GameMode.Standard)
+            {
+                OnMultiplayerInitialized(__instance);
+                return;
+            }
+
             ApplyMode(__instance, StitchState.PanelExpanded);
             SetToggleVisible(__instance, true);
             Refresh(__instance);
@@ -193,6 +202,14 @@ internal static class SeedPanel
         catch (Exception e)
         {
             GD.PushWarning($"[StitchtheSpire2] multiplayer seed gate failed: {e.Message}");
+        }
+    }
+
+    internal static void OnModeChanged(NCustomRunScreen __instance)
+    {
+        if (__instance.Lobby.NetService.Type == NetGameType.Singleplayer)
+        {
+            OnSingleplayerInitialized(__instance);
         }
     }
 
@@ -265,7 +282,15 @@ internal static class SeedPanel
         // while the panel is collapsed, so toggling back and forth is lossless.
         if (nativeSeed != null)
         {
-            nativeSeed.TextChanged += text => StitchState.SetDraftSeed(0, text);
+            nativeSeed.TextChanged += text =>
+            {
+                if (screen is NCustomRunScreen custom &&
+                    custom.Lobby?.NetService.Type == NetGameType.Singleplayer &&
+                    custom.Lobby.GameMode == GameMode.Standard)
+                {
+                    StitchState.SetDraftSeed(0, text);
+                }
+            };
         }
 
         var panel = new PanelContainer

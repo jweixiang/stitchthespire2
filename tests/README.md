@@ -2,12 +2,18 @@
 
 ## Verify — the release gate
 
-`tests/Verify` is the offline check suite (179 checks). It loads the built
-`StitchtheSpire2.dll` next to the real game assemblies, installs hooks through
-the mod's own `ModEntry.InstallHooks`, and exercises the room replay, the relic
-queue install (against a fresh run's bag and shop stock), seed-file lifecycle,
-record versioning and the saved replay verdict, the startup guard, the health
-notification and the localization table.
+`tests/Verify` runs 236 checks outside the game. It loads the built
+`StitchtheSpire2.dll` alongside the game assemblies and calls the mod's
+own `ModEntry.InstallHooks`. The suite compares room replay, relic queues
+and shop stock with fresh runs. It also checks how the mod manages seed
+files, validates versions, restores replay results, handles startup
+failures, reports health changes and translates the interface.
+
+For seeds 2–101, the verifier compares both later acts with rooms generated
+by the game. It tests 1 → 19 → 22 at A10, profiles with few unlocks, a fixed
+first region, reward odds, replay failures and a failure partway through
+room installation. It also checks Continue with a blank third act and
+verifies that only Standard mode allows stitching.
 
 ```powershell
 ./scripts/verify.ps1
@@ -23,14 +29,14 @@ path in `Program.cs`; set `STS2_DIR` to override it.
 
 ## Probes — local-only experiments
 
-`tests/Probes/` holds the small console programs used while reverse-engineering
-seed generation (`Gen`, `Harness`, `Probe`, `SeedProbe`). They are kept on the
-author's machine for reference when a game update changes generation, hardcode
-the game path in their `ModuleInitializer`, and are gitignored. They are not part
-of the solution, this repository, or the release gate.
+The author keeps small console programs in `tests/Probes/` to investigate
+seed generation after game updates (`Gen`, `Harness`, `Probe`, `SeedProbe`).
+Each has a hardcoded game path in its `ModuleInitializer`. Git ignores
+these local experiments. They aren't part of the solution, repository or
+release checks.
 
 ## logs — local-only acceptance evidence
 
-Raw game logs and `.run` history files from the 1.0 acceptance sessions, plus
-`TRACKER.md` with the pass/fail notes. They are gitignored and not published:
-the logs contain the tester's Steam account id and machine paths.
+The 1.0 acceptance sessions produced raw game logs, `.run` history files
+and `TRACKER.md` with pass/fail notes. The logs include the tester's Steam
+account ID and local paths, so Git ignores these files and they stay unpublished.

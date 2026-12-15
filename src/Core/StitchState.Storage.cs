@@ -190,6 +190,8 @@ internal static partial class StitchState
                 RunSeed = _key,
                 StartTime = _startTime,
                 ReplayTrusted = ActRoomReplay.Trusted,
+                FixedFirstAct = FixedFirstAct,
+                ReseededActs = _reseededActs,
                 Act1 = ActiveSeeds[0],
                 Act2 = ActiveSeeds[1],
                 Act3 = ActiveSeeds[2]

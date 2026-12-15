@@ -75,6 +75,11 @@ public static class ModEntry
                 typeof(ulong),
                 true),
             new FieldRequirement(
+                "ActModel._sharedAncientSubset",
+                ActRoomReplay.SharedAncientSubsetField,
+                typeof(List<AncientEventModel>),
+                true),
+            new FieldRequirement(
                 "RunManager._startTime",
                 StitchState.ResolveStartTimeField(),
                 typeof(long),

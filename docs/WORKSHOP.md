@@ -6,154 +6,124 @@ Stitch the Spire 2 — per-act seeds
 
 ## Short description (one line)
 
-Give each act of a singleplayer Custom Run its own seed: Act N's map, events,
-encounters, boss and Ancient all come from seed N.
+Pick a seed for each act's map, events, encounters, boss and Ancient in a singleplayer Custom Run (Standard mode).
 
 ## Long description (English)
 
-**Per-act seed stitching for singleplayer Custom Run.**
+**Choose a different seed for each act in a singleplayer Custom Run.**
 
-Open Custom Run and click the small arrow above the seed field. The box expands
-into three rows: ACT1 / ACT2 / ACT3. Fill in a different seed for each act and
-start the run. Act 1 uses the normal Custom Run seed; when Act 2 or Act 3
-starts, the mod installs exactly what a run with that act's seed would have
-generated for that act:
+Select Standard mode and click the arrow above the seed field. Enter a seed
+in each of the three rows (ACT1 / ACT2 / ACT3), then start the run.
 
-* the act map (the game's own `act_N_map` stream);
-* the events, in order;
-* normal and elite encounters;
-* the boss (including the A10 second boss);
-* the Ancient;
-* the relic queue, so that act's shops and relic rewards draw from seed N
-  instead of continuing the previous act's leftovers;
-* the root seed, so event outcomes, encounter monster line-ups and monster AI
-  follow the act too.
+Act 1 uses the usual Custom Run seed. Enter a different seed for ACT2 and
+you'll get the Act 2 you'd see if you started a fresh run with that seed.
+ACT3 works the same way.
 
-After a stitched run ends, Run History labels each act's row with the seed that
-act actually used (Act 1 is the run seed; a blank act shows the run seed it fell
-back to). Normal and never-stitched runs keep the vanilla history screen.
+* The map uses the game's own `act_N_map` stream.
+* Events appear in the same order.
+* Normal and elite encounters match that act.
+* The boss matches too, including the second boss on A10.
+* You meet the same Ancient.
+* Shops and relic rewards switch to the new seed's relic queue.
+* The root seed changes with the act, so event outcomes, monster groups
+  and monster AI follow the same seed.
 
-Collapse the box for a completely vanilla Custom Run. The box is hidden in
-multiplayer lobbies, and multiplayer runs are never modified.
+After the run, open Run History to see each seed to the left of its act.
+Act 1 and any act you left blank show the run seed. Runs that didn't use
+per-act seeds keep the original history screen.
 
-**1.0.2 highlights**
+Collapse the panel to play a regular Custom Run. Multiplayer lobbies hide
+the panel, and the mod leaves multiplayer runs alone.
 
-* Run History now shows each act's effective seed on the left of that act's row.
-* Verified against Slay the Spire 2 **v0.115.0**. Newer game builds stay enabled
-  as unverified (hooks and fields are still checked); only builds older than
-  v0.115.0 are disabled.
-* An in-progress run started with mod 1.0.x on v0.115.0+ still Continues with its
-  Act 2/3 seeds. A record made on an older game build is refused instead of
-  guessed at.
+**1.0.3 highlights**
+
+- Fixed a bug that could give you the wrong rooms, bosses or Ancients in later acts when two seeds picked different regions for Act 1.
+- Card rarity and potion drop odds now carry over when you change acts.
+- The mod now rolls back a failed room replay correctly. Continuing a run that only stitched maps no longer resets the RNG streams.
+- The per-act panel appears only in singleplayer Custom Run with Standard mode selected. Blitz and Dread keep the original seed field.
 
 **1.0 highlights**
 
-* Startup integrity guard: if a required hook is missing, if the private field
-  the mod reflects on for the root seed is gone, or if the game build is not
-  supported, the mod disables itself and says so on screen instead of
-  half-working (the reason is always logged too).
-* If the room-replay self-check fails, the run falls back to map-only stitching
-  and the panel says so. That verdict is saved with the run, so Continue stays
-  map-only instead of re-trusting the replay.
-* A failure that happens mid-session (the root seed becomes unwritable) switches
-  the live panel to the disabled banner immediately.
-* Saved per-act runs are version-checked before Continue uses them.
-* English, 简体中文 and 繁體中文 UI.
-* Account-scoped seed files, so two Steam accounts on one PC do not share them.
+* At startup, the mod checks for required hooks, the private field it uses
+  to set the root seed and a supported game version. If a check fails, the
+  mod disables itself, explains why on screen and logs the reason.
+* If the room check fails at the start of a run, only maps use the per-act
+  seeds. The panel explains why. The mod saves that result with the run,
+  so the same restriction applies when you select Continue.
+* If the mod loses access to the root seed during play, the panel immediately
+  switches to a banner showing that the mod is disabled.
+* Continue checks the version of the saved seed record before using it.
+* The interface supports English, 简体中文 and 繁體中文.
+* Each Steam account keeps its own seed files, even on a shared PC.
 
 **What it does not do**
 
-* Act 1 is not regenerated, so Act 1's relic rewards, card-reward odds and
-  already-seen events still follow the run's history.
-* Act 2/3 relic queues follow their seed, but not down to the relic: a real
-  seed-N run's Act 1 would have consumed part of the same queue. Treasure chests
-  keep the run's shared relic bag.
+* The mod never regenerates Act 1. You keep your relic rewards, card reward
+  odds and the list of events you've already seen.
+* Shops and rewards in Acts 2 and 3 can differ from a fresh run with the
+  same seed. That run would have drawn from the relic queue during Act 1.
+  Treasure chests still draw from the run's shared relic bag.
 * Multiplayer is not supported.
-* Exact room matching assumes the same unlocks; a seed shared between profiles
-  with different unlocks can roll different rooms.
-* Only tested against Slay the Spire 2 v0.115.0; newer builds are allowed as
-  unverified, older builds are disabled.
+* To match rooms exactly, both profiles need the same unlocks. Otherwise,
+  the same seed can give you different rooms.
+* Only Slay the Spire 2 v0.115.0 has been tested. Newer builds can run the
+  mod but are unverified. Older builds disable it.
 
 ## Long description (简体中文)
 
-**单人自定义模式的「分幕种子」。**
+**在单人自定义对局中，你可以给每一幕单独设置种子。**
 
-打开自定义模式，点种子输入框上方的小箭头，面板展开成三行：ACT1 / ACT2 / ACT3。
-给每一幕填不同的种子再开始。第一幕仍是本局种子；进入第二、三幕时，模组会装入
-「用该幕种子开一局时，游戏为这一幕生成的内容」：
+选择标准模式，点种子输入框上方的小箭头。面板展开后，在 ACT1 / ACT2 / ACT3 三行里分别填入种子，再开始游戏。
 
-* 该幕地图（游戏自己的 `act_N_map` 流）；
-* 事件及其顺序；
-* 普通与精英遭遇；
-* 首领（含 A10 双首领）；
-* 先古之民；
-* 遗物队列，因此该幕的商店进货与遗物奖励来自种子 N，而不是接着上一幕的队列；
-* 根种子，因此事件结果、遭遇内怪物阵容、怪物 AI 也跟随该幕。
+第一幕照常使用本局种子。比如，你想玩另一个种子的第二幕，把那个种子填进 ACT2 就行。第三幕也一样。
 
-拼接对局结束后，历史记录会在每一幕对应行的左侧显示该幕实际使用的种子（第一幕为本局种子；没有独立种子的幕显示它回退到的本局种子）。普通对局和从未拼接过的对局保持原版历史界面。
+* 地图由游戏的 `act_N_map` 随机流生成。
+* 你会按相同的顺序遇到相同的事件。
+* 普通遭遇和精英遭遇也按这一幕的种子生成。
+* 首领由该幕种子决定，A10 的第二个首领也一样。
+* 你会遇到同一位先古之民。
+* 商店和遗物奖励改用该幕种子的遗物队列，不再接着用上一幕剩下的队列。
+* 根种子也会随之切换，影响事件结果、遭遇中的怪物组合和怪物 AI。
 
-收起面板就是完全原版的自定义模式；多人模式下不显示面板，也不会改动任何东西。
+对局结束后，打开历史记录，就能在每一幕的左侧看到实际用过的种子。第一幕和留空的幕都显示本局种子。没有使用分幕种子的对局仍按原版显示。
 
-**1.0.2 主要改进**
+想按原版规则玩，开局前收起面板即可。多人模式下不显示面板，模组也不会改动对局。
 
-* 历史记录现在会在每一幕对应行的左侧显示该幕实际使用的种子。
-* 已在 Slay the Spire 2 **v0.115.0** 上验证。更新的游戏构建会放行并标记为未验证（hook 与字段仍会校验）；
-  低于 v0.115.0 的构建才会停用模组。
-* 在 v0.115.0+ 上用模组 1.0.x 开始、尚未结束的对局，继续时仍会保留第二/三幕的拼接种子；
-  由更旧游戏版本写下的记录会被拒绝，而不是猜测继续。
+**1.0.3 主要改进**
+
+- 修复了跨地区拼接时后续房间、首领和先古之民可能与目标种子不符的问题。
+- 进入下一幕时，保留已累积的卡牌稀有度修正和药水掉落概率。
+- 房间重放失败时，模组会恢复原来的状态。如果本局只拼地图，读档后也不会再意外重置随机流。
+- 分幕面板只在单人自定义对局的标准模式下显示。极速和恐惧模式沿用原版的单种子输入框。
 
 **1.0 主要改进**
 
-* 启动完整性检查：必需 hook 缺失、模组反射的根种子后备字段不存在、或游戏版本不受支持时，
-  模组会整体停用并在界面上说明，而不是「只生效一半」（原因同时写入日志）。
-* 房间回放自检失败时，本局回退为「只拼地图」，面板会显示原因；这个结论会随存档保存，
-  继续游戏时不会重新信任那次重放。
-* 运行中途才发生的失败（根种子写不进去）会立刻把当前面板切成停用横幅。
-* 继续游戏前会校验存档中的分幕记录版本。
-* 界面支持英文、简体中文、繁体中文。
-* 种子文件按 Steam 账号隔离，同一台电脑上的两个账号不再共用。
+* 启动时，模组会检查必需的钩子、写入根种子用的私有字段和游戏版本。缺少钩子或字段、游戏版本不受支持时，模组会停用，并在界面和日志里说明原因。
+* 如果开局时重放的房间与原版不符，本局就只拼地图。面板会显示原因，读档后仍然只拼地图。
+* 如果游戏中途无法写入根种子，面板会立即显示停用提示。
+* 继续游戏前，模组会检查存档里的分幕种子记录版本。
+* 界面支持英文、简体中文和繁体中文。
+* 即使共用一台电脑，不同 Steam 账号也会分别保存种子文件。
 
 **不做什么**
 
-* 不重新生成第一幕，所以第一幕的遗物奖励、卡牌奖励稀有度、已见过事件仍受本局历史影响。
-* 第二、三幕的遗物队列跟随各自种子，但不会精确到逐件一致：真正用种子 N 开的一局，
-  它的第一幕已经消耗过同一个队列。宝箱沿用本局自己的共享遗物包。
-* 不支持多人。
-* 精确匹配房间要求解锁进度一致；不同解锁进度的存档之间分享同一个种子可能抽到不同房间。
-* 仅验证过 Slay the Spire 2 v0.115.0；更新的构建会放行并标记为未验证，更旧的构建会停用。
+* 模组不会重新生成第一幕。第一幕的遗物奖励、卡牌奖励稀有度和已见过的事件都会保留。
+* 第二、三幕各自使用对应种子的遗物队列。如果从头用这个种子开局，第一幕就会用掉队列中的一部分遗物，所以商店和奖励里的遗物可能对不上。宝箱仍用本局的共享遗物包。
+* 不支持多人模式。
+* 想让房间完全一致，两个存档的解锁进度也要相同。进度不同，用同一个种子也可能遇到不同的房间。
+* 仅在 Slay the Spire 2 v0.115.0 上验证过。更新的版本可以运行，但会标记为未验证。旧版本会停用模组。
 
-## Workshop change notes (1.0.2)
+## Workshop change notes (1.0.3)
 
-Short text for the Workshop "Change Notes" field.
+- Fixed a bug that could give you the wrong rooms, bosses or Ancients in later acts when two seeds picked different regions for Act 1.
+- Card rarity and potion drop odds now carry over when you change acts.
+- The mod now rolls back a failed room replay correctly. Continuing a run that only stitched maps no longer resets the RNG streams.
+- The per-act panel appears only in singleplayer Custom Run with Standard mode selected. Blitz and Dread keep the original seed field.
 
-English:
-
-```text
-1.0.2
-- Run History now shows each act's effective seed on the left of that act's row.
-  Act 1 is the run seed; an act without its own seed shows the run seed it falls
-  back to. Only stitched runs get labels; normal runs and older histories stay
-  vanilla, and the game's own history files are never modified.
-- Updated for Slay the Spire 2 v0.115.0. Newer builds stay enabled as unverified;
-  only builds older than v0.115.0 are disabled.
-- Mod 1.0.x Continue records made on v0.115.0+ still keep Act 2/3 stitched.
-  Records from older game builds are refused, so restart that run.
-- 208 offline checks pass.
-```
-
-简体中文：
-
-```text
-1.0.2
-- 历史记录会在每一幕对应行的左侧显示该幕实际使用的种子。第一幕是本局种子；
-  没有独立种子的幕显示它回退到的本局种子。只有拼接过的对局显示标签，普通对局
-  和旧版本留下的历史记录保持原版；游戏自己的历史文件不会被修改。
-- 适配 Slay the Spire 2 v0.115.0。更新的构建会放行并标记为未验证，只有低于
-  v0.115.0 的构建会停用模组。
-- 在 v0.115.0+ 上用模组 1.0.x 写下的继续游戏记录仍能保持第二/三幕拼接；由更旧
-  游戏版本写下的记录会被拒绝，需要重新开始那一局。
-- 208 项离线检查通过。
-```
+- 修复了跨地区拼接时后续房间、首领和先古之民可能与目标种子不符的问题。
+- 进入下一幕时，保留已累积的卡牌稀有度修正和药水掉落概率。
+- 房间重放失败时，模组会恢复原来的状态。如果本局只拼地图，读档后也不会再意外重置随机流。
+- 分幕面板只在单人自定义对局的标准模式下显示。极速和恐惧模式沿用原版的单种子输入框。
 
 ## Tags / metadata
 
@@ -165,31 +135,24 @@ English:
 
 ## Required assets
 
-* **Preview image, 512×512.** Generated by `scripts/make-preview.py`, not
-  hand-assembled — the same layout every release:
+* Use `docs/preview-512.png` as the **512×512 Workshop cover**. When the
+  artwork changes, export a 512×512 PNG under 1 MB to the same path.
+  Check that `STITCH THE SPIRE 2` and `one seed per act`
+  are readable at 200 px wide.
 
-  ```bash
-  python scripts/make-preview.py shots/custom-run.png \
-      --crop 610,330,700,300 --highlight 0.35 --out docs/preview-512.png
+  From the repository root, copy the cover into the uploader workspace.
+
+  ```powershell
+  Copy-Item -LiteralPath .\docs\preview-512.png -Destination .\.uploader\StitchtheSpire2\image.png -Force
   ```
 
-  `--crop x,y,w,h` is the ACT1/ACT2/ACT3 panel inside the screenshot (the only
-  part that survives being shown at ~200 px in the Workshop grid);
-  `--highlight` puts the gold band on the ACT2 row. `--template` writes an
-  empty frame for compositing by hand.
+* Include **three screenshots** in this order.
+  1. Show the expanded panel on the Custom Run screen.
+  2. Show Act 2's map or boss and the seed readout as Act 2 starts.
+  3. Collapse the panel to show the original single-seed screen.
 
-  The thumbnail copy is fixed, so the image, the item description and the
-  README cannot drift apart: title `STITCH THE SPIRE 2`, subtitle
-  `one seed per act`, caption `Act 2's map, events, boss and Ancient`.
-
-* **Three body screenshots**, in this order:
-  1. the expanded panel on the Custom Run screen;
-  2. Act 2 starting from its own seed (its map or boss, plus the seed readout);
-  3. the collapsed panel — the vanilla single-seed screen, i.e. proof that
-     nothing is forced on the player.
-
-  No mouse cursor, no overlay, no Steam nickname or account id in frame;
-  English UI for the main set, one Chinese UI shot as a bonus.
+  Keep the cursor, overlays, Steam nickname and account ID out of the frame.
+  Use the English interface for the main set and include one extra shot in Chinese.
 
 * License: MIT (see `LICENSE`).
 * Release notes: write them directly in the GitHub Release.

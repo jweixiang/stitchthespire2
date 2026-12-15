@@ -2,68 +2,65 @@
 
 ## The short version
 
-The mod has four layers:
+Each of the mod's four layers has a separate job.
 
 | Layer | Files | Responsibility |
 |---|---|---|
 | Entry | `src/ModEntry.cs` | load persisted state, install hooks, run the startup guard |
-| Hooks | `src/Hooks/` | attach the mod to game lifecycle seams (Harmony, one component per seam) |
-| Core | `src/Core/` | what a stitched act *is*: state, seed files, room replay, relic queue, health, logging, L10N |
+| Hooks | `src/Hooks/` | connect Harmony patches to game lifecycle methods, with one component per integration point |
+| Core | `src/Core/` | manage run state, seed files, room replay, relic queues, health checks, logging and L10N |
 | UI | `src/UI/` | the Custom Run three-row seed box, the top-right seed readout, and the Run History seed labels |
 
-Everything below the hook layer is ordinary C# with no Harmony dependency, which
-is why the offline verifier can load the assembly outside Godot and exercise the
-replay and seed-file logic directly.
+The code below the hook layer uses plain C# and has no Harmony dependency.
+That lets the offline verifier load the assembly outside Godot and test
+room replay and seed files directly.
 
 ## Decision (1.0): components stay, Harmony stays where it is needed
 
-**Keep this component layer. Do not chase a patch-free core in 1.0.**
+Keep the component layer in 1.0. Use Harmony wherever the official API
+can't run code at the point the mod needs it.
 
-The two ideas are not alternatives:
+* A **component** groups the target method, whether it's required, the
+  installation code, the health check and the documentation.
+* **Harmony** attaches the component's callback to a game method when
+  there's no suitable official event.
 
-* a **component** is the unit of ownership — target, criticality, install path,
-  health check and documentation in one place;
-* **Harmony** is the mechanism used to attach to a game method that has no
-  official event.
+Several timing constraints in v0.115.0 rule out replacing the core patches.
 
-The core seams cannot be replaced credibly in v0.115.0:
+* No event fires before `RunManager.GenerateMap()`.
+* `Hook.BeforeActEntered` and `RunManager.ActEntered` both run after
+  `SetActInternal` has generated the map.
+* `Hook.ModifyGeneratedMap` can replace the map only after the game has
+  generated one with the wrong seed. That requires a second generation and
+  changes which map object the rest of the game sees.
+* `RunManager.RunStarted` also fires for loaded runs. `SaveManager.ProfileIdChanged`
+  fires after the switch has written the profile file. Moving to those events
+  would require extra state or give up control over timing without adding
+  functionality.
+* There are no public events for ending a run, loading or abandoning a save,
+  quitting or setting up the Custom Run screen.
 
-* there is no event before `RunManager.GenerateMap()`;
-* `Hook.BeforeActEntered` / `RunManager.ActEntered` run after
-  `SetActInternal` has already generated the map;
-* `Hook.ModifyGeneratedMap` can replace a map, but only after vanilla generated
-  the wrong one, so it costs a second generation and changes which map object
-  the rest of the game sees;
-* `RunManager.RunStarted` fires for loaded runs too, and
-  `SaveManager.ProfileIdChanged` fires after the profile switch has written its
-  file — migrating those two would add state or weaken timing for no functional
-  gain;
-* run end, saved-run load, saved-run abandon, quit and the Custom Run screen
-  have no public event at all.
-
-So: keep the component architecture, keep Harmony as the last mile, and revisit
-only if a game build exposes a hook *before* map generation. The migration notes
-in "Can these patches become normal components" below are a contingency plan,
-not unfinished work.
+Revisit the decision if the game adds a hook before map generation.
+The migration options under "Can these patches become normal components"
+are for that eventuality. They aren't pending work for 1.0.
 
 ## What `src/Hooks/` is (it was `src/Patches/`)
 
-The mod adds no cards, relics, characters or other content models. It changes
-*when and how* the game generates a run, so its integration points are the
-game's lifecycle methods, not content registration. In practice that means
-Harmony patches.
+The mod changes when and how the game generates a run. It adds no cards,
+relics, characters or other content models, so it patches lifecycle methods
+with Harmony.
 
-The rename to `Hooks/` is deliberate: a patch is a low-level mechanism, while a
-hook is the seam the mod owns. Each file is now a component that declares:
+The name `Hooks/` describes the part of the game each component handles.
+A patch is how that component connects to the game. Each file declares
+the following details.
 
 * the target method it needs,
 * whether the mod can still stitch without it,
 * which patch callback implements it,
 * its own documentation comment.
 
-There is no longer a second, hand-maintained list of required patches in
-`ModEntry`: `HookCatalog` is the single source of truth, and `ModHealth` reads
-the catalog.
+`ModEntry` no longer maintains a separate list of required patches.
+`HookCatalog` lists every hook, and `ModHealth` reads that catalog.
 
 ### Component model
 
@@ -77,15 +74,16 @@ ModEntry.Initialize()
   └─ StitchState.SetEnabled(ModHealth.Usable)
 ```
 
-* **`HookBinding`** — one target method, its patch type, criticality, lazy target
-  resolver and apply action. A missing target or a throwing `Harmony.Patch`
-  becomes a health fact instead of an unhandled exception.
-* **`ModHook`** — a feature-sized group of bindings. It is the unit you add,
-  test and read.
-* **`HookCatalog`** — the only list. `Requirements()` flattens bindings for the
-  startup guard, so an installed hook and its health requirement cannot drift.
-* **`ModEntry.InstallHooks`** — public so `tests/Verify` installs hooks through
-  the exact same path the game uses.
+* `HookBinding` describes a target method, its patch type, whether it's
+  required, how to resolve it on demand and how to apply the patch. If
+  resolution fails or `Harmony.Patch` throws, the startup check reports
+  the failure instead of letting the exception escape.
+* `ModHook` groups the bindings for one feature so you can add, read and
+  test them together.
+* `HookCatalog` lists the components. `Requirements()` builds the startup
+  checks from their bindings, keeping the checks in sync with installation.
+* `ModEntry.InstallHooks` is public so `tests/Verify` can install hooks
+  exactly as the game does.
 
 ### Hook inventory
 
@@ -94,6 +92,7 @@ ModEntry.Initialize()
 | `MapSeedHook` | `StandardActMap` ctor | prefix | yes | `CreateFor` may be inlined; the ctor receives the `Rng`, so swapping it is reliable |
 | `ActTransitionHook` | `RunManager.SetActInternal` | prefix | yes | root seed, rooms and the relic queue must change before `GenerateMap()`; the official `BeforeActEntered` fires after it |
 | `RunSetupHook` | `StartRunLobby.BeginRunForAllPlayersIfAllReady` | prefix | no | the lobby chooses its seed on ready-up, and a programmatic `LineEdit.Text` does not emit `text_changed` |
+| `RunSetupHook` | `NCustomRunScreen.BeginRun` | prefix | yes | capture explicit or first-discovery region selection before the run starts |
 | `RunSetupHook` | `RunManager.SetUpNewSingleplayer` | postfix | yes | snapshot the draft and self-check the replay as soon as the run exists |
 | `RunSetupHook` | `RunManager.SetUpNewMultiplayer` | postfix | no | drop singleplayer ownership when a multiplayer run replaces it |
 | `SavedRunHook` | `RunManager.InitializeSavedRun` | postfix | yes | adopt the saved per-act record and restore the root seed before room RNG is built |
@@ -104,51 +103,50 @@ ModEntry.Initialize()
 | `ProfileHook` | `SaveManager.InitProfileId` | postfix | yes | mods load before the profile exists; this is the first reliable profile read |
 | `ProfileHook` | `SaveManager.SwitchProfileId` | prefix | yes | the old profile's in-memory run must stop stitching before the switch completes |
 | `CustomRunScreenHook` | `NCustomRunScreen._Ready` | postfix | yes | attach the box, or the disabled banner, to the screen |
+| `CustomRunScreenHook` | `NCustomRunScreen.GameModeChanged` | postfix | yes | show per-act inputs only in singleplayer Standard mode |
 | `CustomRunScreenHook` | `NCustomRunScreen.InitializeSingleplayer` | postfix | yes | apply the remembered mode and seed rows |
 | `CustomRunScreenHook` | `NCustomRunScreen.InitializeMultiplayerAsHost/Client` | postfix | no | force the vanilla single-seed layout in multiplayer |
 | `CustomRunScreenHook` | `NCustomRunScreen.UpdateGameModeDropdownOptionsAndVisibility` | postfix | no | keep focus/tab wiring correct after the game rebuilds its layout |
 | `SeedReadoutHook` | `NRun._Ready` | postfix | no | vanilla writes `%DebugSeed` once from the run seed; refresh it per act |
 | `QuitHook` | `NGame.Quit` | prefix | no | empty the session seed mirror on a clean exit |
 
-`CustomRunScreenHook` resolves the screen type by name, so a build without
-`NCustomRunScreen` degrades to "no panel" instead of failing to load. The two
-multiplayer bindings are optional: losing them only leaves an extra seed row
-visible in a lobby that never stitches.
+`CustomRunScreenHook` looks up the screen type by name. If a build lacks
+`NCustomRunScreen`, that lookup can report "no panel" without failing to
+load the type directly. The two multiplayer bindings are optional. Without
+them, an extra seed row may appear in the lobby, but stitching stays off.
 
 ## Can these patches become normal components instead of patches?
 
-Partly. It is worth separating two meanings of "component":
+That depends on what "component" means here.
 
-1. **A lifecycle component** (an object with install/health metadata). That is
-   what `src/Hooks/` now is. It is the right architecture regardless of the
-   underlying mechanism.
-2. **A content/game component** registered through the official mod API. That
-   does not apply here: `ModHelper.AddModelToPool` registers cards/relics/etc.,
-   and this mod has none. The relevant official API is
-   `ModHelper.SubscribeForRunStateHooks` plus an `AbstractModel` subclass whose
-   `Hook.*` overrides receive events such as `BeforeActEntered`,
+1. A **lifecycle component** owns installation and health checks. That's how
+   `src/Hooks/` already works, and that structure can stay if the underlying
+   mechanism changes.
+2. A **game content component** uses the official mod API. This mod has
+   no cards, relics or other content to register with `ModHelper.AddModelToPool`.
+   It could use `ModHelper.SubscribeForRunStateHooks` with an `AbstractModel`
+   subclass. Its `Hook.*` overrides could then handle `BeforeActEntered`,
    `AfterActEntered`, `ModifyGeneratedMap` and `AfterMapGenerated`.
 
-For each seam:
+The choice of API depends on when each callback runs.
 
 | Seam | Could use an official API? | Verdict |
 |---|---|---|
 | new run setup | `RunManager.RunStarted` event | **Yes, with a guard.** It also fires for loaded runs, so the handler must distinguish "new" from "loaded" (a flag set by the load path). |
 | multiplayer start | `RunManager.RunStarted` | **Yes.** Check `RunManager.NetService.Type`. |
-| root seed / readout at act transition | `RunManager.ActEntered` event, or `Hook.BeforeActEntered` | **Later, maybe.** Both fire after `SetActInternal` has already generated the map. Room sets could be installed at `RunStarted` (all acts are generated then) and the root seed switched at `ActEntered`, before the map room is entered. This is the most promising reduction, but it changes timing and needs in-game testing. |
-| map seed | `Hook.ModifyGeneratedMap` via a run-hook `AbstractModel` | **Possible, not free.** Vanilla generates the wrong map first, then the hook returns a replacement. The ctor prefix avoids the double generation and matches `CreateFor` exactly. Keep the prefix unless the official path is required. |
-| profile switch | `SaveManager.ProfileIdChanged` event | **Possible, weaker.** The event fires after `SwitchProfileId` has already written the profile file; the current prefix guarantees the new profile is visible to code called from inside the switch. |
+| root seed / readout at act transition | `RunManager.ActEntered` event, or `Hook.BeforeActEntered` | Both fire after `SetActInternal` generates the map. The most promising option is to install rooms at `RunStarted`, when the game generates all acts, then switch the root seed at `ActEntered` before entering the map room. The timing change needs in-game testing. |
+| map seed | `Hook.ModifyGeneratedMap` via a run-hook `AbstractModel` | The game would generate a map with the wrong seed before the hook could replace it. Keep the constructor prefix unless the official API is required. It generates the map once and matches `CreateFor` exactly. |
+| profile switch | `SaveManager.ProfileIdChanged` event | The event fires after `SwitchProfileId` writes the profile file. Only the current prefix guarantees that code running inside the switch sees the new profile. |
 | saved run load | none | **No.** `InitializeSavedRun` is private and has no event. |
 | run end / saved-run abandon | none | **No.** No `RunEnded` event in this build. |
 | custom run screen | none (`_Ready`/initializers are plain methods) | **No clean event.** A Godot scene-tree signal could detect the screen, but it is more fragile than the `_Ready` hook. |
 | quit | none | **No.** `NGame.Quit` has no event. |
 
-Conclusion: the core stitching seams — map generation and act transition — have
-no public "before generation" event in v0.115.0, so Harmony remains the only
-mechanism there. The component layer makes those patches explicit, testable and
-uniform; the table above is the migration path for the seams that can move.
+In v0.115.0, neither map generation nor act transitions expose a public
+"before generation" event. Both still require Harmony. The component layer
+gives these patches a common structure for installation and testing.
 
-If you want to reduce the patch surface further, do it in this order:
+If a future version lets us remove patches, try the changes in this order.
 
 1. Move new-run and multiplayer setup to `RunStarted` (one subscription replaces
    two patch bindings).
@@ -159,37 +157,39 @@ If you want to reduce the patch surface further, do it in this order:
 
 ## Seed and run state
 
-`StitchState` owns two seed stores:
+`StitchState` keeps the seeds you're editing separate from those in use.
 
-* `DraftSeeds` — the three fields currently shown on the Custom Run screen,
-  mirrored to `run_seeds.json` after every edit and cleared at startup/exit.
-* `ActiveSeeds` — the seeds the live run was started with, mirrored to
-  `active_runN.json` for Continue.
+* `DraftSeeds` holds the three Custom Run fields. Each edit updates
+  `run_seeds.json`. Startup and exit both clear the draft.
+* `ActiveSeeds` holds the seeds used to start the current run.
+  `active_runN.json` preserves them for Continue.
 
-A third, finished-run store lives next to them: `history_seedsN.json` maps a
-run-history start time to that run's effective per-act seeds. It is written just
-after the game saves a history entry (including an abandon from the main menu),
-pruned to the newest entries, and read only by the Run History label code. This
-keeps the game's own `.run` history files untouched.
+For finished runs, `history_seedsN.json` maps each start time to the seeds
+used in that run. The mod updates this file just after the game saves a
+history entry, including when the player abandons a run from the main menu.
+It keeps the newest entries. Only the Run History labels read this file,
+and the game's own `.run` files stay untouched.
 
-`StitchState.Storage` is the file half of the same partial class: account-scoped
-paths, atomic writes, record validation and the settings file. Splitting it
-keeps the run/act logic readable.
+`StitchState.Storage` handles account paths, atomic writes, record validation
+and settings. Keeping this part of the partial class in a separate file
+makes the run and act logic easier to follow.
 
-`ActRoomReplay` is pure computation: it replays vanilla's `up_front` consumption
-(relic grab bags, shared-Ancient subsets, Act 1..N) and returns the `RoomSet` for
-a seed plus the relic queues that consumption produced, or refuses with a reason.
-The startup self-check replays the run's own seed and compares the result with
-the rooms vanilla just generated. If they differ, the run falls back to map-only
-stitching.
+For a random start, `ActRoomReplay` uses the target seed's `act_selection`
+stream to pick from the unlocked first regions. It keeps the live region
+for manual choices, first discoveries and overrides. All of this happens
+on temporary copies.
 
-`RelicBagStitch` installs one of those queues into the live player's
-`RelicGrabBag`, dropping relics the player owns, has been offered, or has lost.
-It exists because shops and relic rewards pull from that one run-long queue
-rather than rolling from `PlayerRng.Shops`; reseeding the stream alone would only
-change the rarities. The bag is edited through its `_deques`/`_originalRelics`
-fields (optional health requirements) so the instance the rest of the game holds
-stays valid.
+The replay draws from `up_front` in the game's order, starting with relic
+bags, then shared Ancients, then acts 1 through N. It returns the target
+`RoomSet` and the resulting relic queues, or reports why it failed. At
+startup, the mod replays the run seed and compares the rooms with the ones
+the game just generated. If they differ, only maps use per-act seeds.
+
+`RelicBagStitch` copies the new queue into the player's `RelicGrabBag`,
+excluding relics the player owns, has been offered or has lost. Shops and
+rewards share this queue. Reseeding `PlayerRng.Shops` alone would change
+only the rarities. Updating the optional `_deques` and `_originalRelics`
+fields in place keeps existing references to the bag valid.
 
 ## Adding a hook
 
@@ -203,35 +203,41 @@ stays valid.
 
 ## Startup guard
 
-`ModHealth` is evaluated once after installation:
+After installation, `ModHealth` checks the bindings, reflected fields and
+game version once.
 
-* any missing **critical** binding or reflected field → `Disabled`; the mod
-  refuses to stitch and the Custom Run screen shows the reason;
-* a missing optional binding → `Degraded`; stitching still runs;
-* a game build older than the minimum `0.115.0` → `Disabled`; newer builds are
-  accepted as `Unverified` (one warning) and the verified `0.115.0` is `Ok`.
+* A missing required binding or field sets the state to `Disabled`. Stitching
+  stops and the Custom Run screen explains why.
+* A missing optional binding sets the state to `Degraded`. Stitching continues.
+* Game versions below `0.115.0` trigger `Disabled`. Newer builds run as
+  `Unverified` with one warning. The tested build `0.115.0` reports `Ok`.
 
-The reflected fields are `RunRngSet.<Seed>k__BackingField` (critical: the root
-seed must follow the act), `RelicGrabBag._deques` and
-`RelicGrabBag._originalRelics` (optional: without them an act still stitches its
-map and rooms but keeps the run's own relic queue), and `RunManager._startTime`
-(optional: without it Continue matches the saved record by seed text only).
+Two fields are required. The mod uses `RunRngSet.<Seed>k__BackingField` to
+switch the root seed and `ActModel._sharedAncientSubset` to roll back room
+changes. Without `RelicGrabBag._deques` and `RelicGrabBag._originalRelics`,
+maps and rooms still change but the run keeps its own relic queue. Without
+`RunManager._startTime`, Continue matches the record by seed text alone.
 
-The health state is not write-once: `ModHealth` raises `Changed` whenever it
-becomes `Degraded` or `Disabled`, and the Custom Run panel listens so a runtime
-disable (a root-seed write failure) replaces the live panel with the same
-banner the startup guard uses. `ModVersion` is read from the assembly's
-informational version, so the csproj `Version`, the manifest and the record
-metadata cannot drift apart.
+During play, `ModHealth` raises `Changed` when the state becomes `Degraded`
+or `Disabled`. The Custom Run panel listens for that event. If a root seed
+write fails, the panel immediately switches to the same banner used at
+startup. The mod reads `ModVersion` from the assembly's informational
+version to keep the project `Version`, manifest and saved records in sync.
 
 ## Replay verdict and Continue
 
-The run-start self-check is only meaningful in the session that ran it: the
-loaded save restores mid-run RNG state, so the check cannot be re-run on
-Continue. `active_runN.json` therefore carries `replay_trusted`, written once by
-`BeginRun` and rewritten after `VerifyAgainstLiveRun`. `AdoptFromSave` restores
-that verdict, so a save written after a failed self-check stays map-only instead
-of re-trusting the replay on the next launch.
+Continue restores RNG state from the middle of a run, so it can't repeat
+the startup check. In `active_runN.json`, `replay_trusted` holds the result.
+`BeginRun` writes the initial value, and the mod updates it after
+`VerifyAgainstLiveRun`. `AdoptFromSave` restores that result. If the
+original check failed, the run still stitches only maps after a restart.
+
+Schema 1 now includes `fixed_first_act` and `reseeded_acts`. Bit N is set
+when the mod successfully reseeds act N, counting from zero. Continue reads
+the loaded act's bit to decide whether to restore its root seed. An act left
+blank resets the streams only if the previous act switched them. Records
+from 1.0.2 and earlier lack the bitmask. For those records, the mod infers a
+previous switch only if the replay passed its check.
 
 ## Verification
 

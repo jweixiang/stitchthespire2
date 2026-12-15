@@ -4,9 +4,22 @@ obj/
 .vs/
 *.user
 *.tmp
+*.bak
+*.log
+
+# Editor and OS files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
 
 # Local tooling and scratch output
 .tools/
+.uploader/
+
+# Personal publishing notes and full-resolution artwork
+/docs/PUBLISHING.zh-CN.md
+/docs/cover/
 
 # Release artifacts (publish them as GitHub Release assets, not in the repo)
 dist/

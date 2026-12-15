@@ -1,11 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Entities.Rngs;
 using MegaCrit.Sts2.Core.Helpers;
-using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Random;
-using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using StitchtheSpire2.UI;
 using StitchtheSpire2.Core;
@@ -13,9 +12,9 @@ using StitchtheSpire2.Core;
 namespace StitchtheSpire2.Hooks;
 
 /// <summary>
-/// Act transition: install the target act's rooms as a real run of that act's
-/// seed would have generated them, install that seed's relic queue, then reseed
-/// the 12 run-level streams plus every player's stream set.
+/// Compute the target act before switching the root and RNG streams. Install
+/// the rooms as the last rollback-sensitive step, then update the optional
+/// relic queue.
 /// Act 0 is skipped so Act 1 keeps the vanilla (seed 1) generation.
 ///
 /// Rooms are not generated from a per-act stream the way the map is: vanilla
@@ -60,78 +59,88 @@ internal sealed class ActTransitionHook : ModHook
         }
 
         RunState? run = __instance.DebugOnlyGetState();
-        if (run == null || !run.IsCustomGame)
+        if (run == null || !StitchState.IsStitchedRun(run) || actIndex >= run.Acts.Count ||
+            actIndex >= StitchState.ActCount)
         {
             return;
         }
 
-        bool stitched = StitchState.TryGetActSeedText(run, actIndex, out string actSeedText);
-
-        // Refresh the readout for every custom run, not just stitched acts: an act
-        // without its own seed uses the run seed, so Act 3 must not keep showing
-        // the seed that Act 2 was stitched from.
-        SeedDisplay.ShowActSeed(run, actIndex);
-
-        // The root seed is read directly by encounter monster generation, event
-        // outcomes and monster AI. Point it at this act's seed (or back at the
-        // run seed for an act that is not stitched), so those follow the act too.
-        if (StitchState.ApplyRootSeed(run, actIndex))
+        bool stitched = StitchState.TryGetActSeedText(run, actIndex, out string seed);
+        bool restore = StitchState.ShouldRestoreRunStreams(actIndex);
+        bool installed = false;
+        if (stitched && ActRoomReplay.Trusted)
         {
-            ModLog.Info(
-                $"[StitchtheSpire2] act {actIndex + 1} root seed -> " +
-                (stitched ? actSeedText : run.Rng.StringSeed));
-        }
-
-        // A root-seed failure disables stitching for the session (see
-        // StitchState.FailStitching); do not install rooms for an act whose root
-        // seed could not be switched, or the act ends up half-stitched.
-        if (!ModHealth.Usable)
-        {
-            return;
-        }
-
-        if (!stitched)
-        {
-            // A blank act after a stitched one must not keep that act's stream
-            // seeds: put the run/player streams back on the run seed. The flag is
-            // only set when an earlier act really reseeded them, so a failed
-            // replay (which left them alone) does not get rewound.
-            if (StitchState.ShouldRestoreRunStreams(actIndex))
+            ModLog.Info($"[StitchtheSpire2] stitching act {actIndex + 1} from {seed}");
+            // Compute on clones before changing any live seed, stream or room.
+            ActRoomReplayResult? replay = ActRoomReplay.TryCompute(run, actIndex, seed);
+            if (replay != null && TrySwitch(run, actIndex, seed, replay))
             {
-                ReseedStreams(run, StitchState.RootSeedFor(run.Rng.StringSeed), run.Rng.StringSeed);
-
-                // The relic queue belongs to the same switch: a vanilla act that
-                // kept the previous act's seed leftovers would keep selling them.
-                InstallRelicQueue(run, actIndex, run.Rng.StringSeed);
+                installed = true;
+                InstallRelicQueue(run, actIndex, seed, replay);
+                ModLog.Info($"[StitchtheSpire2] act {actIndex + 1} rooms ready " +
+                    $"(boss {replay.Rooms.Boss.Id}, ancient " +
+                    $"{(replay.Rooms.HasAncient ? replay.Rooms.Ancient.Id.ToString() : "none")})");
             }
-            return;
+            else
+            {
+                ModLog.Warn($"[StitchtheSpire2] act {actIndex + 1}: room replay failed (map-only stitching)");
+            }
         }
 
-        ModLog.Info($"[StitchtheSpire2] stitching act {actIndex + 1} from {actSeedText}");
-        ActModel act = run.Acts[actIndex];
-
-        bool roomsInstalled = ActRoomReplay.TryInstall(
-            run, actIndex, actSeedText, out string replayReason, out ActRoomReplayResult? replay);
-        if (!roomsInstalled || replay == null)
+        // An unsuccessful Act 3 following a successful Act 2 needs the same
+        // return to the run seed as a blank Act 3. Never rewind untouched RNGs.
+        if (ModHealth.Usable && !installed && restore &&
+            TrySwitch(run, actIndex, run.Rng.StringSeed, null))
         {
-            // A failed replay must not leave a half-stitched act behind: the map
-            // still follows the act's seed, but rooms, run streams and the root
-            // seed all stay on the run seed. The player sees this on the panel.
-            ModLog.Warn(
-                $"[StitchtheSpire2] act {actIndex + 1}: exact room replay unavailable " +
-                $"({replayReason}); this act keeps the run's own rooms (map-only stitching)");
-            return;
+            InstallRelicQueue(run, actIndex, run.Rng.StringSeed);
         }
 
-        RoomSet rooms = act.GetRoomsDebug();
-        ModLog.Info(
-            $"[StitchtheSpire2] act {actIndex + 1} rooms ready " +
-            $"(boss {rooms.Boss.Id}, ancient {(rooms.HasAncient ? rooms.Ancient.Id.ToString() : "none")})");
+        if (ModHealth.Usable)
+        {
+            StitchState.RecordTransition(actIndex, installed);
+            SeedDisplay.ShowActSeed(run, actIndex);
+        }
+    }
 
-        ReseedStreams(run, StitchState.SeedHash(actIndex), StitchState.ActiveSeeds[actIndex]);
-        StitchState.NoteStreamsReseeded();
+    private static bool TrySwitch(RunState run, int actIndex, string seed, ActRoomReplayResult? replay)
+    {
+        ulong previousRoot = run.Rng.Seed;
+        string previousSeed = StitchState.ShouldRestoreRunStreams(actIndex)
+            ? StitchState.ActiveSeeds[actIndex - 1]
+            : run.Rng.StringSeed;
+        var streams = run.Rng.ToSerializable();
+        var players = run.Players.Select(p => (Player: p, Rng: p.PlayerRng.ToSerializable(),
+            Odds: p.PlayerOdds.ToSerializable())).ToArray();
 
-        InstallRelicQueue(run, actIndex, actSeedText, replay);
+        ulong root = StitchState.RootSeedFor(seed);
+        if (root != previousRoot && !StitchState.SetRootSeed(run.Rng, root))
+        {
+            return false;
+        }
+
+        try
+        {
+            ReseedStreams(run, root, seed);
+            if (replay != null && !ActRoomReplay.InstallComputed(run, actIndex, replay, out string reason))
+            {
+                throw new InvalidOperationException(reason);
+            }
+            ModLog.Info($"[StitchtheSpire2] act {actIndex + 1} root seed -> {seed}");
+            return true;
+        }
+        catch (Exception e)
+        {
+            StitchState.SetRootSeed(run.Rng, previousRoot);
+            run.Rng.LoadFromSerializable(streams);
+            foreach (var saved in players)
+            {
+                saved.Player.InitializeSeed(previousSeed);
+                saved.Player.PlayerRng.LoadFromSerializable(saved.Rng);
+                saved.Player.PlayerOdds.LoadFromSerializable(saved.Odds);
+            }
+            ModLog.Warn($"[StitchtheSpire2] act {actIndex + 1} switch rolled back: {e.Message}");
+            return false;
+        }
     }
 
     /// <summary>
@@ -179,7 +188,11 @@ internal sealed class ActTransitionHook : ModHook
         // Player-level streams: rewards, shops, transformations.
         foreach (Player player in run.Players)
         {
+            // InitializeSeed also constructs new odds bound to the new RNGs.
+            // Carry forward the accumulated rarity and potion adjustments.
+            var odds = player.PlayerOdds.ToSerializable();
             player.InitializeSeed(seedText);
+            player.PlayerOdds.LoadFromSerializable(odds);
         }
     }
 }

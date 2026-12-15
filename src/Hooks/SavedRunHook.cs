@@ -49,7 +49,8 @@ internal sealed class SavedRunHook : ModHook
 
     private static void AfterSavedRunLoaded(SerializableRun __0)
     {
-        StitchState.AdoptFromSave(__0.SerializableRng.Seed ?? string.Empty, __0.StartTime, __0.IsCustomGame);
+        StitchState.AdoptFromSave(__0.SerializableRng.Seed ?? string.Empty, __0.StartTime,
+            __0.IsCustomGame && __0.GameMode == GameMode.Standard);
 
         // RunRngSet.FromSave recomputes the root seed from the run seed, so put it
         // back on the loaded act's seed before any encounter/event RNG is created.

@@ -47,13 +47,14 @@ internal static partial class StitchState
     private static long _startTime;
     private static bool _runStitches;
 
-    /// <summary>
-    /// True once a stitched act has actually reseeded the run/player streams away
-    /// from the run seed. A blank act after that must put them back; a run whose
-    /// stitched act never got that far must not, or the restore would rewind a
-    /// stream that was still on the run seed.
-    /// </summary>
-    private static bool _streamsReseeded;
+    // The sidecar may be ahead of the game save during a transition.
+    // Store each act's outcome separately so Continue can use the loaded index.
+    private static int _reseededActs;
+    internal static bool FixedFirstAct { get; private set; }
+
+    internal static bool Supports(RunState run) =>
+        run.IsCustomGame && run.GameMode == GameMode.Standard && !IsMultiplayerRun();
+
     private static bool _shuttingDown;
 
     /// <summary>False when the 1.0 startup guard disabled the mod for this session.</summary>
@@ -176,7 +177,7 @@ internal static partial class StitchState
             return false;
         }
 
-        if (!_runStitches || !run.IsCustomGame || IsMultiplayerRun() || !IsOwnedBy(run))
+        if (!IsStitchedRun(run))
         {
             return false;
         }
@@ -190,7 +191,7 @@ internal static partial class StitchState
     public static bool ApplyRootSeedForCurrentRun()
     {
         RunState? run = RunManager.Instance?.DebugOnlyGetState();
-        if (run == null)
+        if (run == null || !WasReseeded(run.CurrentActIndex))
         {
             return false;
         }
@@ -212,7 +213,7 @@ internal static partial class StitchState
             "_startTime",
             BindingFlags.Instance | BindingFlags.NonPublic);
 
-    private static bool SetRootSeed(RunRngSet rng, ulong seed)
+    internal static bool SetRootSeed(RunRngSet rng, ulong seed)
     {
         if (rng.Seed == seed)
         {
@@ -287,31 +288,20 @@ internal static partial class StitchState
     /// run, records its start time, and returns true when the run should be
     /// stitched. The active-run file is written only for a stitched run.
     /// </summary>
-    public static bool BeginRun(RunState run)
+    public static bool BeginRun(RunState run) => BeginRunWithSelection(run, false);
+
+    internal static bool BeginRunWithSelection(RunState run, bool fixedFirstAct)
     {
-        if (!_enabled)
+        if (!_enabled || !Supports(run))
         {
             ClearActiveMemory();
             return false;
         }
 
-        if (IsMultiplayerRun())
-        {
-            OnMultiplayerRunStarted();
-            return false;
-        }
-
-        if (!run.IsCustomGame)
-        {
-            CurrentRun = null;
-            _runStitches = false;
-            ActRoomReplay.Reset();
-            return false;
-        }
-
+        FixedFirstAct = fixedFirstAct;
         // A new singleplayer Custom Run supersedes any earlier refused record.
         RecordIssue = "";
-        _streamsReseeded = false;
+        _reseededActs = 0;
 
         CurrentRun = run;
         _key = run.Rng.StringSeed;
@@ -382,7 +372,8 @@ internal static partial class StitchState
             return;
         }
 
-        if (!isCustomGame || string.IsNullOrEmpty(key))
+        if (!isCustomGame || string.IsNullOrEmpty(key) ||
+            (RunManager.Instance?.DebugOnlyGetState() is RunState live && !Supports(live)))
         {
             ClearActiveMemory();
             return;
@@ -430,16 +421,20 @@ internal static partial class StitchState
                        !string.IsNullOrWhiteSpace(ActiveSeeds[2]);
         CurrentRun = RunManager.Instance?.DebugOnlyGetState();
 
-        // The saved streams already carry whatever the previous session reseeded
-        // up through the loaded act. Treat any stitched act up to and including
-        // CurrentActIndex as "reseeded", so a blank later act (e.g. continuing
-        // in a stitched Act 2 before entering a blank Act 3) restores the run seed.
-        RunState? loaded = CurrentRun;
-        _streamsReseeded = loaded != null &&
-                           HasStitchedActBefore(loaded, loaded.CurrentActIndex + 1);
+        FixedFirstAct = file.FixedFirstAct;
+        _reseededActs = file.ReplayTrusted ? file.ReseededActs ?? 0 : 0;
+        if (file.ReplayTrusted && file.ReseededActs == null && CurrentRun != null)
+        {
+            // Before 1.0.3 only the self-check verdict and inputs were saved.
+            for (int i = 1; i < ActCount && i <= CurrentRun.CurrentActIndex; i++)
+            {
+                if (TryGetActSeedText(CurrentRun, i, out _))
+                {
+                    _reseededActs |= 1 << i;
+                }
+            }
+        }
 
-        // If the record came from the old global active_run.json, make it this
-        // profile's own file so future ends/deletes target the right save.
         if (_runStitches)
         {
             PersistActiveRun();
@@ -457,7 +452,7 @@ internal static partial class StitchState
     /// </summary>
     internal static void RecordHistorySeeds(SerializableRun run)
     {
-        if (!_enabled || run == null || !run.IsCustomGame || run.StartTime == 0)
+        if (!_enabled || run == null || !run.IsCustomGame || run.GameMode != GameMode.Standard || run.StartTime == 0)
         {
             return;
         }
@@ -558,7 +553,7 @@ internal static partial class StitchState
         // A run this mod did not arm must never delete the armed run's record,
         // even if a stale flag survived a multiplayer transition. Drop the stale
         // ownership instead.
-        if (!_runStitches || !run.IsCustomGame || !IsOwnedBy(run))
+        if (!IsStitchedRun(run))
         {
             ClearActiveMemory();
             return;
@@ -605,8 +600,9 @@ internal static partial class StitchState
         _key = "";
         _startTime = 0;
         _runStitches = false;
-        _streamsReseeded = false;
+        _reseededActs = 0;
         CurrentRun = null;
+        FixedFirstAct = false;
         ActRoomReplay.Reset();
     }
 
@@ -631,7 +627,7 @@ internal static partial class StitchState
         return true;
     }
 
-    /// <summary>True when any stitched act earlier than <paramref name="actIndex"/> switched the run/player streams.</summary>
+    /// <summary>True if an earlier act has a configured seed, including map-only acts.</summary>
     public static bool HasStitchedActBefore(RunState run, int actIndex)
     {
         for (int i = 1; i < actIndex; i++)
@@ -644,41 +640,28 @@ internal static partial class StitchState
         return false;
     }
 
-    /// <summary>
-    /// True when an earlier stitched act already moved the run/player streams off
-    /// the run seed and the act about to start has no seed of its own. That act
-    /// must put the streams back rather than inherit the previous act's seed.
-    /// </summary>
-    public static bool ShouldRestoreRunStreams(int actIndex) => actIndex > 0 && _streamsReseeded;
+    private static bool WasReseeded(int index) =>
+        index > 0 && index < ActCount && (_reseededActs & (1 << index)) != 0;
 
-    /// <summary>Called by the act patch once a stitched act really reseeded the streams.</summary>
-    internal static void NoteStreamsReseeded() => _streamsReseeded = true;
+    // Only restore after a real switch. A map-only act retains the run RNGs.
+    public static bool ShouldRestoreRunStreams(int actIndex) => WasReseeded(actIndex - 1);
+
+    internal static void RecordTransition(int actIndex, bool reseeded)
+    {
+        int mask = 1 << actIndex;
+        _reseededActs = reseeded ? _reseededActs | mask : _reseededActs & ~mask;
+        RefreshActiveRecord();
+    }
 
     /// <summary>The seed text Act N was generated from, if this run belongs to the mod.</summary>
     public static bool TryGetActSeedText(RunState run, int actIndex, out string seedText)
     {
         seedText = "";
-        if (!_enabled)
-        {
-            return false;
-        }
         if (actIndex < 0 || actIndex >= ActiveSeeds.Length)
         {
             return false;
         }
-        if (!run.IsCustomGame)
-        {
-            return false;
-        }
-        if (IsMultiplayerRun())
-        {
-            return false;
-        }
-        if (!IsOwnedBy(run))
-        {
-            return false;
-        }
-        if (!_runStitches)
+        if (!IsStitchedRun(run))
         {
             return false;
         }
@@ -690,9 +673,11 @@ internal static partial class StitchState
         return true;
     }
 
+    internal static bool IsStitchedRun(RunState run) => _enabled && _runStitches && IsOwnedBy(run);
+
     private static bool IsOwnedBy(RunState run)
     {
-        if (!run.IsCustomGame)
+        if (!Supports(run))
         {
             return false;
         }

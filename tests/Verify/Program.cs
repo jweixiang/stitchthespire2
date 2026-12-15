@@ -24,6 +24,7 @@ using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
 using MegaCrit.Sts2.Core.Saves.Runs;
+using MegaCrit.Sts2.Core.Unlocks;
 
 class Program
 {
@@ -57,6 +58,7 @@ class Program
         var rs = (RunState)RuntimeHelpers.GetUninitializedObject(typeof(RunState));
         SetField(rs, "<Rng>k__BackingField", new RunRngSet(seed));
         SetField(rs, "_currentActIndex", 2);
+        SetField(rs, "<GameMode>k__BackingField", GameMode.Standard);
         SetField(rs, "<IsCustomGame>k__BackingField", isCustom);
         return rs;
     }
@@ -66,6 +68,7 @@ class Program
         return new SerializableRun
         {
             IsCustomGame = isCustom,
+            GameMode = GameMode.Standard,
             StartTime = startTime,
             SerializableRng = new SerializableRunRngSet { Seed = seed }
         };
@@ -433,6 +436,220 @@ class Program
         return path;
     }
 
+    // GetRandomList's multiplayer flag skips the engine's discovery lookup.
+    // This is the all-discovered selection path. Rooms still use one player.
+    static RunState GeneratedRun(string seed, int ascension = 0, ActModel first = null, UnlockState unlocks = null)
+    {
+        var rng = new MegaCrit.Sts2.Core.Random.Rng(StringHelper.GetDeterministicHashCode(seed), "act_selection");
+        unlocks ??= UnlockState.all;
+        var acts = ActModel.GetRandomList(rng, unlocks, true).ToList();
+        if (first != null) acts[0] = first;
+        var run = RunState.CreateForTest(seed: seed, acts: acts, isCustomGame: true, ascensionLevel: ascension);
+        // Creating a fresh low-progress inventory needs Godot's SaveManager.
+        // Apply the unlock filter to the test player before bags and rooms roll.
+        var player = run.Players[0];
+        SetField(player, "<UnlockState>k__BackingField", unlocks);
+        SetField(run, "<UnlockState>k__BackingField", unlocks);
+        run.SharedRelicGrabBag.Populate(
+            ModelDb.RelicPool<SharedRelicPool>().GetUnlockedRelics(run.UnlockState), run.Rng.UpFront);
+        player.PopulateRelicGrabBagIfNecessary(run.Rng.UpFront);
+        SetField(RunManager.Instance, "<State>k__BackingField", run);
+        SetField(RunManager.Instance, "<AscensionManager>k__BackingField",
+            new AscensionManager(GameMode.Standard, ascension));
+        RunManager.Instance.GenerateRooms();
+        return run;
+    }
+
+    static bool FailTargetReplay(string __2) => __2 != "19" && __2 != "22";
+
+    static ActModel failAfterSubset;
+    static void ThrowAfterSubset(ActModel __instance)
+    {
+        if (ReferenceEquals(__instance, failAfterSubset))
+            throw new InvalidOperationException("injected failure after room and subset writes");
+    }
+
+    static void TransitionChecks(Assembly mod, string record)
+    {
+        var state = mod.GetType("StitchtheSpire2.Core.StitchState");
+        var replay = mod.GetType("StitchtheSpire2.Core.ActRoomReplay");
+        var hook = mod.GetType("StitchtheSpire2.Hooks.ActTransitionHook");
+        object Call(Type type, string method, params object[] args) =>
+            AccessTools.Method(type, method).Invoke(null, args);
+        object State(string method, params object[] args) => Call(state, method, args);
+        void Enter(int index) => Call(hook, "BeforeSetAct", RunManager.Instance, index);
+        void Begin(RunState run, string act3 = "", bool fixedFirst = false)
+        {
+            State("SetDraftSeed", 1, "19");
+            State("SetDraftSeed", 2, act3);
+            State("BeginRunWithSelection", run, fixedFirst);
+        }
+        void Continue(RunState run)
+        {
+            SetField(run, "_currentActIndex", 1);
+            State("OnProfileChanged", 1);
+            State("AdoptFromSave", run.Rng.StringSeed, 0L, true);
+            State("ApplyRootSeedForCurrentRun");
+        }
+        string Sig(RunState run, int i) => RoomSig(run.Acts[i].GetRoomsDebug());
+        string Computed(RunState run, int index, string seed)
+        {
+            object result = Call(replay, "TryCompute", run, index, seed);
+            return result == null ? "<failed>" : RoomSig((RoomSet)result.GetType().GetProperty("Rooms").GetValue(result));
+        }
+
+        var one = GeneratedRun("1");
+        var nineteen = GeneratedRun("19");
+        Check("regression seeds roll different first regions", one.Acts[0].Id != nineteen.Acts[0].Id);
+        Check("Underdocks to Overgrowth matches vanilla", Computed(nineteen, 1, "1") == Sig(one, 1));
+        int crossRegion = 0;
+        var differences = new List<int>();
+        for (int i = 2; i <= 101; i++)
+        {
+            var target = GeneratedRun(i.ToString());
+            if (target.Acts[0].Id != one.Acts[0].Id) crossRegion++;
+            if (Enumerable.Range(1, 2).Any(act => Computed(one, act, i.ToString()) != Sig(target, act)))
+                differences.Add(i);
+        }
+        Check("seeds 2..101 reproduce both later acts", crossRegion > 0 && differences.Count == 0,
+            $"{crossRegion} cross-region, {differences.Count} mismatches [{string.Join(",", differences)}]");
+
+        var early = GeneratedRun("1", unlocks: UnlockState.none);
+        var earlyTarget = GeneratedRun("19", unlocks: UnlockState.none);
+        Check("low unlocks exclude the locked first region",
+            early.Acts[0].Id == earlyTarget.Acts[0].Id && Computed(early, 1, "19") == Sig(earlyTarget, 1));
+
+        var final = GeneratedRun("22", 10);
+        var run = GeneratedRun("1", 10);
+        Begin(run, "22");
+        Check("startup check passes before cross-region stitching",
+            (bool)Call(replay, "VerifyAgainstLiveRun", run));
+        var player = run.Players[0];
+        var odds = player.PlayerOdds.ToSerializable();
+        odds.CardRarityOddsValue = 0.12f;
+        odds.PotionRewardOddsValue = 0.70f;
+        player.PlayerOdds.LoadFromSerializable(odds);
+        Enter(1);
+        Check("1 -> 19 installs vanilla rooms and Knowledge Demon",
+            Sig(run, 1) == Sig(nineteen, 1) && run.Acts[1].BossEncounter.Id.Entry == "KNOWLEDGE_DEMON_BOSS",
+            run.Acts[1].BossEncounter.Id.ToString());
+        Check("live Act 1 stays untouched", Sig(run, 0) == Sig(one, 0));
+        Check("card and potion odds survive new player streams",
+            player.PlayerRng.Seed == nineteen.Players[0].PlayerRng.Seed &&
+            player.PlayerOdds.ToSerializable().CardRarityOddsValue == 0.12f &&
+            player.PlayerOdds.ToSerializable().PotionRewardOddsValue == 0.70f);
+        State("SetRootSeed", run.Rng, one.Rng.Seed);
+        Continue(run);
+        Check("successful transition restores root on Continue", run.Rng.Seed == nineteen.Rng.Seed);
+        Enter(2);
+        Check("1 -> 19 -> 22 matches A10 rooms including both bosses",
+            final.Acts[2].SecondBossEncounter != null && Sig(run, 2) == Sig(final, 2));
+
+        var forced = GeneratedRun("19", first: one.Acts[0].CanonicalInstance);
+        run = GeneratedRun("1");
+        Begin(run, fixedFirst: true);
+        State("OnProfileChanged", 1);
+        State("AdoptFromSave", "1", 0L, true);
+        Enter(1);
+        Check("explicit region matching the natural roll survives Continue",
+            Sig(run, 1) == Sig(forced, 1) && Sig(forced, 1) != Sig(nineteen, 1));
+        Enter(2);
+        Check("blank Act 3 restores the run seed and player streams",
+            run.Rng.Seed == one.Rng.Seed && run.Players[0].PlayerRng.Seed == one.Players[0].PlayerRng.Seed);
+
+        run = GeneratedRun("1");
+        Begin(run);
+        Call(replay, "SetTrustedForTest", false, "simulated mismatch");
+        State("RefreshActiveRecord");
+        run.Rng.Shuffle.NextInt(10);
+        run.Rng.Shuffle.NextInt(10);
+        Continue(run);
+        Enter(2);
+        Check("map-only Continue into blank Act 3 keeps the shuffle counter",
+            run.Rng.Shuffle.ToSerializable().counter == 2 && run.Rng.Seed == one.Rng.Seed);
+
+        run = GeneratedRun("1");
+        Begin(run);
+        var original = run.Acts[1].GetRoomsDebug();
+        var subset = AccessTools.Field(typeof(ActModel), "_sharedAncientSubset");
+        var originalSubset = subset.GetValue(run.Acts[1]);
+        run.Rng.Shuffle.NextInt(10);
+        run.Players[0].PlayerRng.Shops.NextInt(10);
+        var fault = new Harmony("stitch.verify.rollback");
+        var setter = AccessTools.Method(typeof(ActModel), "SetSharedAncientSubset");
+        failAfterSubset = run.Acts[1];
+        fault.Patch(setter, postfix: new HarmonyMethod(typeof(Program), nameof(ThrowAfterSubset)));
+        try { Enter(1); }
+        finally
+        {
+            failAfterSubset = null;
+            fault.Unpatch(setter, HarmonyPatchType.All, fault.Id);
+        }
+        Check("failed install restores room and Ancient references",
+            ReferenceEquals(run.Acts[1].GetRoomsDebug(), original) &&
+            ReferenceEquals(subset.GetValue(run.Acts[1]), originalSubset));
+        Check("failed install restores root, streams and relic queue",
+            run.Rng.Seed == one.Rng.Seed && run.Rng.Shuffle.ToSerializable().counter == 1 &&
+            run.Players[0].PlayerRng.Shops.ToSerializable().counter == 1 &&
+            BagSig(run.Players[0].RelicGrabBag) == BagSig(one.Players[0].RelicGrabBag));
+        Check("failed install keeps map seed and records actual transition",
+            (bool)State("TryGetActSeedText", run, 1, null) && ReadJson(record).GetProperty("reseeded_acts").GetInt32() == 0);
+        Continue(run);
+        Enter(2);
+        Check("failed install stays map-only after reload without rewinding streams",
+            run.Rng.Seed == one.Rng.Seed && run.Rng.Shuffle.ToSerializable().counter == 1);
+
+        // Make only the target computation fail. The run seed remains available
+        // for restoring a blank or map-only act after a successful switch.
+        var compute = AccessTools.Method(replay, "TryCompute");
+        var previous = GeneratedRun("1");
+        Begin(previous, "22");
+        Enter(1);
+        fault.Patch(compute, prefix: new HarmonyMethod(typeof(Program), nameof(FailTargetReplay)));
+        try
+        {
+            Enter(2);
+            Check("failed Act 3 replay after stitched Act 2 returns to the run seed",
+                previous.Rng.Seed == one.Rng.Seed && Sig(previous, 2) == Sig(one, 2) &&
+                previous.Players[0].PlayerRng.Seed == one.Players[0].PlayerRng.Seed);
+            run = GeneratedRun("1");
+            Begin(run);
+            run.Rng.Shuffle.NextInt(10);
+            Enter(1);
+            Check("failed Act 2 computation leaves root, rooms and shuffle untouched",
+                run.Rng.Seed == one.Rng.Seed && Sig(run, 1) == Sig(one, 1) &&
+                run.Rng.Shuffle.ToSerializable().counter == 1);
+        }
+        finally
+        {
+            fault.Unpatch(compute, HarmonyPatchType.All, fault.Id);
+        }
+
+        File.WriteAllText(record, JsonSerializer.Serialize(new
+        {
+            schema = 1, mod_version = "1.0.2", game_version = "0.115.0",
+            run_seed = "1", act1 = "1", act2 = "19", act3 = "", replay_trusted = false
+        }));
+        Continue(run);
+        Enter(2);
+        Check("legacy 1.0.2 map-only record does not rewind a blank act",
+            run.Rng.Shuffle.ToSerializable().counter == 1 && (bool)State("TryGetActSeedText", run, 1, null));
+
+        foreach (var mode in new[] { GameMode.Blitz, GameMode.Dread, GameMode.Daily })
+        {
+            var other = RunState.CreateForTest(seed: "1", gameMode: mode, isCustomGame: true);
+            SetField(RunManager.Instance, "<State>k__BackingField", other);
+            var before = File.ReadAllText(record);
+            Check($"{mode} custom run ignores per-act inputs", !(bool)State("BeginRun", other));
+            State("AdoptFromSave", "1", 0L, true);
+            Check($"{mode} rejects a matching Standard record",
+                !(bool)State("TryGetActSeedText", other, 1, null) && File.ReadAllText(record) == before);
+        }
+        State("OnSavedRunAbandoned");
+        State("ClearDraft");
+        SetField(RunManager.Instance, "<State>k__BackingField", null);
+    }
+
     static void Main()
     {
         string s1 = "0Q5FV4ZWQVAB", s2 = "0Q5FV6R6FFRV", s3 = "0Q5FVD34R7D2";
@@ -511,6 +728,8 @@ class Program
 
         dataOverride.SetValue(null, dataDir);
         profileOverride.SetValue(null, 1);
+
+        TransitionChecks(mod, active1Path);
 
         // SeedHash must produce the same base value RunRngSet does, including
         // the legacy "old..." seed format used by migrated saves.
@@ -599,7 +818,7 @@ class Program
             schemaElement.GetInt32() == 1,
             runFile.TryGetProperty("schema", out JsonElement schemaProbe) ? schemaProbe.ToString() : "<missing>");
         Check("run record carries the mod version",
-            StringProp(runFile, "mod_version") == "1.0.2", StringProp(runFile, "mod_version"));
+            StringProp(runFile, "mod_version") == "1.0.3", StringProp(runFile, "mod_version"));
         Check("run record carries a game version field",
             runFile.TryGetProperty("game_version", out _));
 
@@ -663,11 +882,11 @@ class Program
         // ---- 3d. Blank acts after a stitched one restore the run's streams ----
         var shouldRestore = stitchType.GetMethod("ShouldRestoreRunStreams",
             BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-        var noteReseeded = stitchType.GetMethod("NoteStreamsReseeded",
+        var noteReseeded = stitchType.GetMethod("RecordTransition",
             BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
         Check("streams are not restored before a stitched act reseeded them",
             !(bool)shouldRestore.Invoke(null, new object[] { 2 }));
-        noteReseeded.Invoke(null, null);
+        noteReseeded.Invoke(null, new object[] { 1, true });
         Check("a stitched act marks the streams for restore on the next blank act",
             (bool)shouldRestore.Invoke(null, new object[] { 2 }));
         Check("act 1 never asks for a stream restore",
@@ -805,8 +1024,8 @@ class Program
         var modVersionField = modHealthType.GetField("ModVersion",
             BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
 
-        Check("assembly reports mod version 1.0.2",
-            (string)modVersionField.GetValue(null) == "1.0.2");
+        Check("assembly reports mod version 1.0.3",
+            (string)modVersionField.GetValue(null) == "1.0.3");
 
         gameVersionProp.SetValue(null, "0.115.0");
 
@@ -1113,7 +1332,7 @@ class Program
         File.WriteAllText(active1Path, JsonSerializer.Serialize(new
         {
             schema = 1,
-            mod_version = "1.0.2",
+            mod_version = "1.0.3",
             game_version = "0.115.0",
             run_seed = s1,
             start_time = 777004L,
@@ -1132,7 +1351,7 @@ class Program
         File.WriteAllText(active2Path, JsonSerializer.Serialize(new
         {
             schema = 1,
-            mod_version = "1.0.2",
+            mod_version = "1.0.3",
             game_version = "0.115.0",
             run_seed = p2seed,
             start_time = 777005L,
@@ -1277,6 +1496,13 @@ class Program
             var ready = AccessTools.Method(typeof(NCustomRunScreen), "_Ready");
             Check("NCustomRunScreen._Ready patch bound", ready != null &&
                 (Harmony.GetPatchInfo(ready)?.Postfixes.Count ?? 0) == 1);
+
+            var beginCustom = AccessTools.Method(typeof(NCustomRunScreen), "BeginRun");
+            Check("Custom Run first-region capture bound",
+                (Harmony.GetPatchInfo(beginCustom)?.Prefixes.Count ?? 0) == 1);
+            var changeMode = AccessTools.Method(typeof(NCustomRunScreen), "GameModeChanged");
+            Check("Custom Run game-mode change bound",
+                (Harmony.GetPatchInfo(changeMode)?.Postfixes.Count ?? 0) == 1);
 
             var sp = AccessTools.Method(typeof(NCustomRunScreen), "InitializeSingleplayer");
             Check("NCustomRunScreen.InitializeSingleplayer patch bound", sp != null &&
@@ -1463,8 +1689,8 @@ class Program
         healthReset.Invoke(null, null);
 
         // ---- 12. The release manifest matches the code ----
-        Check("assembly version is 1.0.2.0",
-            mod.GetName().Version?.ToString() == "1.0.2.0",
+        Check("assembly version is 1.0.3.0",
+            mod.GetName().Version?.ToString() == "1.0.3.0",
             mod.GetName().Version?.ToString() ?? "<null>");
         Check("assembly-derived mod version matches the assembly version",
             (string)modVersionField.GetValue(null) == mod.GetName().Version?.ToString(3),

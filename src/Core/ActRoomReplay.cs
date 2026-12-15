@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using MegaCrit.Sts2.Core.Entities.Ascension;
 using MegaCrit.Sts2.Core.Extensions;
+using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.RelicPools;
 using MegaCrit.Sts2.Core.Random;
@@ -66,6 +68,9 @@ internal static class ActRoomReplay
     /// </summary>
     private static bool _trusted = true;
 
+    internal static readonly FieldInfo? SharedAncientSubsetField = typeof(ActModel)
+        .GetField("_sharedAncientSubset", BindingFlags.Instance | BindingFlags.NonPublic);
+
     /// <summary>Why replay was disabled, for the panel status line and the log.</summary>
     public static string Reason { get; private set; } = "";
 
@@ -118,7 +123,7 @@ internal static class ActRoomReplay
     {
         _trusted = true;
         Reason = "";
-        if (run.Acts.Count < 2 || !run.IsCustomGame)
+        if (run.Acts.Count < 2 || !StitchState.Supports(run))
         {
             return;
         }
@@ -210,14 +215,26 @@ internal static class ActRoomReplay
         try
         {
             ActModel act = run.Acts[actIndex];
-            act.SetRooms(replay.Rooms);
-            if (replay.SharedAncientSubset != null)
+            // The second boss is already part of the computed RoomSet.
+            // Both setters replace references. Retain the originals even if
+            // a patched setter throws after making its assignment.
+            RoomSet originalRooms = act.GetRoomsDebug();
+            FieldInfo subset = SharedAncientSubsetField
+                ?? throw new MissingFieldException(nameof(ActModel), "_sharedAncientSubset");
+            object? originalSubset = subset.GetValue(act);
+            try
             {
-                act.SetSharedAncientSubset(replay.SharedAncientSubset);
+                act.SetRooms(replay.Rooms);
+                if (replay.SharedAncientSubset != null)
+                {
+                    act.SetSharedAncientSubset(replay.SharedAncientSubset);
+                }
             }
-            if (replay.SecondBoss != null)
+            catch
             {
-                act.SetSecondBossEncounter(replay.SecondBoss);
+                subset.SetValue(act, originalSubset);
+                act.SetRooms(originalRooms);
+                throw;
             }
         }
         catch (Exception e)
@@ -250,6 +267,25 @@ internal static class ActRoomReplay
         foreach (ActModel liveAct in run.Acts)
         {
             acts.Add(liveAct.CanonicalInstance.ToMutable());
+        }
+
+        // StartRunLobby rolls the first region before UpFront runs. Replaying
+        // the wrong region can change the number of encounter draws. Keep
+        // forced discoveries, explicit choices and nonstandard layouts intact.
+        bool fixedFirst = ReferenceEquals(run, StitchState.CurrentRun) && StitchState.FixedFirstAct;
+        if (!fixedFirst && seedText != run.Rng.StringSeed &&
+            acts.Count == ModelDb.ActsByIndex.Count)
+        {
+            var choices = ModelDb.ActsByIndex[0].Where(a => a.IsUnlocked(run.UnlockState)).ToList();
+            ActModel RollFirst(string seed) =>
+                new Rng(StringHelper.GetDeterministicHashCode(seed), "act_selection").NextItem(choices)
+                ?? throw new InvalidOperationException("no unlocked first act");
+
+            // A different live act implies an override, including on old saves.
+            if (RollFirst(run.Rng.StringSeed).Id == acts[0].Id)
+            {
+                acts[0] = RollFirst(seedText).ToMutable();
+            }
         }
 
         // Same constructor vanilla uses: RunRngSet(seed).UpFront.

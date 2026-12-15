@@ -1,7 +1,7 @@
 #!/usr/bin/env pwsh
 <#
 .SYNOPSIS
-  Build the release and write dist/StitchtheSpire2-<version>.zip.
+  Build the release ZIP, write its .sha256 file and refresh the release notes.
 
 .DESCRIPTION
   The zip has the layout the game expects:
@@ -46,6 +46,16 @@ Copy-Item (Join-Path $root "docs/TEST-MATRIX.md") (Join-Path $package "docs")
 Copy-Item (Join-Path $root "docs/WORKSHOP.md") (Join-Path $package "docs")
 Copy-Item (Join-Path $root "docs/ARCHITECTURE.md") (Join-Path $package "docs")
 
+# The ZIP cannot contain its own digest. Link to the release in the packaged
+# copy and fill in the actual checksum in the repository after closing the ZIP.
+$notesPath = Join-Path $root "docs/RELEASE-$version.md"
+$notes = [System.IO.File]::ReadAllText($notesPath)
+$zipName = Split-Path -Leaf $zip
+$checksumPattern = '`[a-fA-F0-9]{64}  ' + [regex]::Escape($zipName) + '`'
+$releaseLink = "[v$version](https://github.com/jweixiang/stitchthespire2/releases/tag/v$version)"
+$packagedNotes = Join-Path $package "docs/RELEASE-$version.md"
+[System.IO.File]::WriteAllText($packagedNotes, ($notes -replace $checksumPattern, $releaseLink))
+
 if (Test-Path $zip) {
     Remove-Item $zip -Force
 }
@@ -71,5 +81,14 @@ finally {
 
 Remove-Item $stage -Recurse -Force
 
+$hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+$checksum = "$hash  $zipName"
+[System.IO.File]::WriteAllText("$zip.sha256", "$checksum`n")
+$updatedNotes = $notes -replace $checksumPattern, ('`' + $checksum + '`')
+if ($updatedNotes -cne $notes) {
+    [System.IO.File]::WriteAllText($notesPath, $updatedNotes)
+}
+
 Write-Host "Wrote $zip"
+Write-Host "SHA-256 $hash"
 Get-ChildItem $zip | Select-Object Name, Length, LastWriteTime

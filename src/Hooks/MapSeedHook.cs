@@ -49,7 +49,7 @@ internal sealed class MapSeedHook : ModHook
             return;
         }
 
-        if (!run.IsCustomGame)
+        if (!StitchState.Supports(run))
         {
             return;
         }

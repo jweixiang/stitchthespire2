@@ -65,6 +65,13 @@ internal sealed class StitchActiveRunFile
     [JsonPropertyName("replay_trusted")]
     public bool ReplayTrusted { get; set; } = true;
 
+    [JsonPropertyName("fixed_first_act")]
+    public bool FixedFirstAct { get; set; }
+
+    // Null only on legacy records. Each bit corresponds to a zero-based act.
+    [JsonPropertyName("reseeded_acts")]
+    public int? ReseededActs { get; set; }
+
     [JsonPropertyName("run_seed")]
     public string RunSeed { get; set; } = "";
 
