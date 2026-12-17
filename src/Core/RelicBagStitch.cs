@@ -1,9 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Reflection;
 using MegaCrit.Sts2.Core.Entities.Players;
-using MegaCrit.Sts2.Core.Entities.Relics;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Runs.History;
@@ -11,75 +9,66 @@ using MegaCrit.Sts2.Core.Runs.History;
 namespace StitchtheSpire2.Core;
 
 /// <summary>
-/// Installs the relic queue a run of the target seed started with, so a stitched
-/// act's shops and relic rewards follow that seed instead of continuing the
-/// queue the previous act left behind.
-///
-/// Vanilla fills each player's <see cref="RelicGrabBag"/> once, at run start,
-/// from the shared <c>up_front</c> stream, and then consumes that one queue for
-/// the whole run: relic rewards pull from the front, shops pull from the back,
-/// and both removals are permanent. The queue is therefore the run's relic
-/// history, not the act's. Reseeding <c>PlayerRng.Shops</c> at an act transition
-/// only changes which rarities a shop rolls; the relics it sells still come from
-/// the previous act's leftover queue. So a stitched act replaces the queue with
-/// the one <see cref="ActRoomReplay"/> already replays for that seed.
-///
-/// Relics the player already owns, has already been offered, or has lost are
-/// dropped from the installed queue. That keeps vanilla's rule that a relic is
-/// never offered twice in one run, so the act sells what a fresh run of that seed
-/// would sell minus what this run has already consumed.
-///
-/// The bag is edited in place: the dictionary the game holds on to is reused and
-/// only its buckets are replaced, because replacing the <see cref="RelicGrabBag"/>
-/// instance would leave the old one wired into the run.
+/// In singleplayer the live bag determines eligibility. Only the order comes
+/// from replay. This preserves modifier exclusions and draws that never appear
+/// in RelicChoices without running modifier initialization a second time.
 /// </summary>
 internal static class RelicBagStitch
 {
-    private const BindingFlags FieldFlags = BindingFlags.Instance | BindingFlags.NonPublic;
-
-    /// <summary><see cref="RelicGrabBag"/>'s rarity buckets, in queue order.</summary>
-    internal static readonly FieldInfo? DequesField =
-        typeof(RelicGrabBag).GetField("_deques", FieldFlags);
-
-    /// <summary>
-    /// The unfiltered pool a bag refills an emptied rarity from. Only reachable
-    /// when the bag allows refreshes (multiplayer), but keeping it on the
-    /// installed seed means a refill can never mix two runs' pools.
-    /// </summary>
-    internal static readonly FieldInfo? OriginalRelicsField =
-        typeof(RelicGrabBag).GetField("_originalRelics", FieldFlags);
-
-    /// <summary>
-    /// Replaces every player's relic queue with the one <paramref name="replay"/>
-    /// captured for this act's seed, minus relics that player already has or has
-    /// already seen. Returns the number of relics installed, or -1 with a reason
-    /// when the game build does not expose the bag's fields.
-    /// </summary>
     public static int TryInstall(RunState run, ActRoomReplayResult replay, out string reason)
     {
         reason = "";
-        if (DequesField == null || OriginalRelicsField == null)
+        if (run.Players.Count != 1 || replay.PlayerBags.Count != 1)
         {
-            reason = "the relic grab bag no longer exposes its queue fields in this game build";
-            return -1;
-        }
-
-        if (replay.PlayerBags.Count != run.Players.Count)
-        {
-            reason = "the replay has no relic queue for every player";
+            reason = "expected one live and one replayed player queue";
             return -1;
         }
 
         try
         {
-            int installed = 0;
-            for (int i = 0; i < run.Players.Count; i++)
+            Player player = run.Players[0];
+            RelicGrabBag live = player.RelicGrabBag;
+            var original = live.ToSerializable();
+            var ordered = live.ToSerializable();
+            var target = replay.PlayerBags[0].ToSerializable().RelicIdLists;
+            var excluded = RelicsToKeepOut(run, player);
+            if (ordered.RelicIdLists.Count == 0 || target.Count == 0)
             {
-                Player player = run.Players[i];
-                List<RelicModel> keepOut = RelicsToKeepOut(run, player);
-                installed += InstallInto(player.RelicGrabBag, replay.PlayerBags[i], keepOut);
+                reason = "a relic bag was not populated";
+                return -1;
             }
 
+            int installed = 0;
+            foreach (var (rarity, ids) in ordered.RelicIdLists)
+            {
+                // Preserve multiplicity and any mod-added relics that the
+                // replay cannot rank. OrderBy is stable for equal ranks.
+                var ranks = new Dictionary<ModelId, int>();
+                if (target.TryGetValue(rarity, out var queue))
+                {
+                    for (int i = 0; i < queue.Count; i++)
+                    {
+                        ranks.TryAdd(queue[i], i);
+                    }
+                }
+                ids.RemoveAll(excluded.Contains);
+                var sorted = ids.OrderBy(id => ranks.GetValueOrDefault(id, int.MaxValue)).ToArray();
+                ids.Clear();
+                ids.AddRange(sorted);
+                installed += ids.Count;
+            }
+
+            // Use the game's own in-place loader. Never replace the bag or
+            // overwrite the original pool used by refreshable bags.
+            try
+            {
+                live.LoadFromSerializable(ordered);
+            }
+            catch
+            {
+                live.LoadFromSerializable(original);
+                throw;
+            }
             return installed;
         }
         catch (Exception e)
@@ -89,97 +78,21 @@ internal static class RelicBagStitch
         }
     }
 
-    /// <summary>
-    /// The relics a fresh queue of the act's seed must not offer again: what the
-    /// player owns (unless the game keeps duplicates of it in the bag), what this
-    /// run already offered them, and what they have lost.
-    /// </summary>
-    private static List<RelicModel> RelicsToKeepOut(RunState run, Player player)
+    private static HashSet<ModelId> RelicsToKeepOut(RunState run, Player player)
     {
-        var keepOut = new List<RelicModel>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-
-        void Add(RelicModel? relic)
-        {
-            if (relic != null && seen.Add(relic.Id.ToString()))
-            {
-                keepOut.Add(relic);
-            }
-        }
-
-        // RelicCmd.Obtain removes owned relics from the bag except the stackable
-        // ones, so mirror that instead of dropping every owned relic.
-        foreach (RelicModel relic in player.Relics)
-        {
-            if (!relic.IsStackable)
-            {
-                Add(relic);
-            }
-        }
-
-        foreach (IReadOnlyList<MapPointHistoryEntry> act in run.MapPointHistory)
+        var excluded = player.Relics.Where(r => !r.IsStackable).Select(r => r.Id).ToHashSet();
+        foreach (var act in run.MapPointHistory)
         {
             foreach (MapPointHistoryEntry entry in act)
             {
-                PlayerMapPointHistoryEntry? own =
-                    entry.PlayerStats.FirstOrDefault(e => e.PlayerId == player.NetId);
-                if (own == null)
+                var own = entry.PlayerStats.FirstOrDefault(e => e.PlayerId == player.NetId);
+                if (own != null)
                 {
-                    continue;
-                }
-
-                // RelicChoices records every relic reward, shop slot and event
-                // offer, picked or not; the queue dropped each of them for good.
-                foreach (ModelChoiceHistoryEntry choice in own.RelicChoices)
-                {
-                    Add(ModelDb.GetByIdOrNull<RelicModel>(choice.choice));
-                }
-
-                foreach (ModelId removed in own.RelicsRemoved)
-                {
-                    Add(ModelDb.GetByIdOrNull<RelicModel>(removed));
+                    excluded.UnionWith(own.RelicChoices.Select(c => c.choice));
+                    excluded.UnionWith(own.RelicsRemoved);
                 }
             }
         }
-
-        return keepOut;
-    }
-
-    private static int InstallInto(
-        RelicGrabBag live,
-        RelicGrabBag seeded,
-        IReadOnlyList<RelicModel> keepOut)
-    {
-        Dictionary<RelicRarity, List<RelicModel>>? liveDeques =
-            DequesField?.GetValue(live) as Dictionary<RelicRarity, List<RelicModel>>;
-        Dictionary<RelicRarity, List<RelicModel>>? seededDeques =
-            DequesField?.GetValue(seeded) as Dictionary<RelicRarity, List<RelicModel>>;
-        if (liveDeques == null || seededDeques == null)
-        {
-            throw new InvalidOperationException("the relic grab bag holds no rarity queues");
-        }
-
-        // Reuse the dictionary the game holds and copy the buckets in seeded
-        // order: shops pull from the end of a bucket, so the order is the queue.
-        liveDeques.Clear();
-        foreach (KeyValuePair<RelicRarity, List<RelicModel>> bucket in seededDeques)
-        {
-            liveDeques[bucket.Key] = new List<RelicModel>(bucket.Value);
-        }
-
-        foreach (RelicModel relic in keepOut)
-        {
-            foreach (List<RelicModel> deque in liveDeques.Values)
-            {
-                deque.RemoveAll(r => r.Id == relic.Id);
-            }
-        }
-
-        if (OriginalRelicsField?.GetValue(seeded) is List<RelicModel> original)
-        {
-            OriginalRelicsField.SetValue(live, new List<RelicModel>(original));
-        }
-
-        return liveDeques.Values.Sum(deque => deque.Count);
+        return excluded;
     }
 }

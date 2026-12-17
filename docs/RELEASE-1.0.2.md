@@ -1,4 +1,4 @@
-**Per-act seeds for singleplayer Custom Run.** Slay the Spire 2 **v0.115.0**.
+**Per-act seeds in singleplayer Custom Mode.** Slay the Spire 2 **v0.115.0**.
 
 ![Stitch the Spire 2](https://raw.githubusercontent.com/jweixiang/stitchthespire2/v1.0.2/docs/preview-512.png)
 
@@ -61,7 +61,7 @@
 - **Slay the Spire 2 v0.115.0 or newer.** The verified build is v0.115.0; newer
   builds stay enabled as unverified, and older builds are disabled with the
   banner.
-- **Singleplayer Custom Run.** Standard runs, dailies, Blitz, Dread and
+- **Singleplayer → Custom only.** Standard runs, Daily, Blitz, Dread and
   multiplayer are untouched.
 
 ## Verification
@@ -82,30 +82,30 @@ MIT licensed. Bug reports and seed reports are welcome in Issues.
 <details>
 <summary>简体中文说明</summary>
 
-**单人自定义模式的「分幕种子」。** 对应 **Slay the Spire 2 v0.115.0**。
+**在“单人模式 → 自定模式”中为各阶段设置种子。** 对应 **Slay the Spire 2 v0.115.0**。
 
-**1.0.2：历史记录显示每一幕的种子，并适配 v0.115.0。**
+**1.0.2：历史记录显示每个阶段的种子，并适配 v0.115.0。**
 
 ### 1.0.2 改了什么
 
-- **打开历史记录，就能在每一幕左侧看到实际使用的种子。** 第一幕和留空的幕都显示本局种子。拼接对局结束时，无论获胜、死亡还是主动放弃，模组都会记录种子。从主菜单放弃存档也会记录。
+- **打开历史记录，就能在每个阶段左侧看到实际使用的种子。** 第一阶段和留空的阶段都显示本局种子。拼接对局结束时，无论获胜、死亡还是主动放弃，模组都会记录种子。在主菜单选择“放弃当前游戏”也会记录。
 - 模组按存档槽把种子单独保存在 `history_seeds<N>.json` 中，用对局开始时间查找记录，不会修改游戏的历史文件。普通对局和本版之前结束的对局仍按原版显示。
 - 本版在 **v0.115.0** 上编译并验证。更新的游戏版本可以运行，模组会记录警告，并照常检查必需的钩子和反射字段。低于 v0.115.0 时，模组会停用并显示横幅。
-- 如果 `active_runN.json` 是模组 1.0.x 在游戏 v0.115.0 或更高版本上写入的，继续游戏时第二、三幕仍能拼接。`active_runN.json` 继续使用 schema 1，不接受更早游戏版本的记录。
-- 地图、事件、遭遇、首领、先古之民、根种子、遗物队列和启动自检都与 1.0.1 相同。
+- 如果 `active_runN.json` 是模组 1.0.x 在游戏 v0.115.0 或更高版本上写入的，继续游戏时第二和第三阶段仍能拼接。`active_runN.json` 继续使用 schema 1，不接受更早游戏版本的记录。
+- 地图、事件、遭遇、Boss、先古之民、根种子、遗物队列和启动自检都与 1.0.1 相同。
 
 ### 升级说明
 
 - 存档和记录格式不变。`active_runN.json` 仍使用 schema 1，兼容模组 1.0.x 在游戏 v0.115.0+ 上写入的记录。
-- 1.0.2 之前结束的对局没有分幕种子记录，历史界面仍按原版显示。游戏的历史文件没保存其他幕的种子，模组也就无法补回。
+- 1.0.2 之前结束的对局没有记录各阶段的种子，历史界面仍按原版显示。游戏的历史文件没保存其他阶段的种子，模组也就无法补回。
 - 本版不再支持游戏 v0.114.0 的分幕记录。如果想保留拼接效果，请在升级前打完这局或重新开局。更新游戏后继续旧存档，只会使用本局种子。
 - 历史记录中的种子标签只供查看，不影响对局、回放、排行榜或继续游戏时读取的记录。
 - 更新的游戏版本可以运行模组，但会标记为「未验证」。如果开局生成顺序变了，自检后本局将只拼地图，面板会说明原因。
 
 ### 仍然做不到
 
-- 不重新生成第一幕（仍是 SEED1，含涅奥）；第一幕的遗物奖励、卡牌奖励概率和已见过的事件跟随本局历史。
-- 如果上一幕用了独立种子，下一幕留空，本局和玩家的随机流都会从本局种子的起点重新开始，无法接回全程使用同一种子时的进度。
+- 不重新生成第一阶段（仍是 SEED1，含涅奥）；第一阶段的遗物奖励、卡牌奖励概率和已见过的事件跟随本局历史。
+- 如果上一阶段用了独立种子，下一阶段留空，本局和玩家的随机流都会从本局种子的起点重新开始，无法接回全程使用同一种子时的进度。
 - 商店和遗物奖励会尽量匹配从头用种子 N 开局的结果，但受本局经历影响，无法逐件一致。
 - 不支持多人；精确匹配房间仍要求解锁进度一致。
 
@@ -115,13 +115,13 @@ MIT licensed. Bug reports and seed reports are welcome in Issues.
 2. 解压到 `Slay the Spire 2/mods/StitchtheSpire2/`（含 `StitchtheSpire2.dll` 与 `StitchtheSpire2.json`）。
 3. 覆盖 1.0.1 的文件，启动游戏。无依赖。
 
-需要 **Slay the Spire 2 v0.115.0 或更新版本**，仅支持单人自定义模式。已验证的游戏版本为 v0.115.0。更新的版本会标记为未验证，更早的版本会停用模组。
+需要 **Slay the Spire 2 v0.115.0 或更新版本**，仅支持单人模式下的自定模式。已验证的游戏版本为 v0.115.0。更新的版本会标记为未验证，更早的版本会停用模组。
 
 ### 验证
 
 - `dotnet build -c Release`：0 警告、0 错误。
 - `./scripts/verify.ps1` 的 208 项离线检查全部通过，比 1.0.1 多 29 项。新增检查覆盖历史种子的保存、v0.115.0 版本校验、继续游戏时的记录兼容性，以及两个历史记录钩子的绑定。原有的重放、遗物队列和种子文件检查也都保留。
-- 游戏内验收见 `docs/TEST-MATRIX.md`，第 16 行覆盖历史记录里的分幕种子。
+- 游戏内验收见 `docs/TEST-MATRIX.md`，第 16 行覆盖历史记录里的各阶段种子。
 
 **校验和（SHA-256）** `e436206196b68c21f055d43e427189a07601fb31e92d535db4d83a2be6bb8ac1  StitchtheSpire2-1.0.2.zip`
 

@@ -1,10 +1,10 @@
-**Per-act seeds for singleplayer Custom Run.** Slay the Spire 2 **v0.114.0 (beta branch)**.
+**Per-act seeds in singleplayer Custom Mode.** Slay the Spire 2 **v0.114.0 (beta branch)**.
 
 ![Stitch the Spire 2](https://raw.githubusercontent.com/jweixiang/stitchthespire2/v1.0.0/docs/preview-512.png)
 
-In Custom Run, click the arrow above the seed field to reveal three rows
+In Custom Mode, click the arrow above the seed field to reveal three rows
 (ACT1 / ACT2 / ACT3). Enter a seed for each act. Act 1 uses the usual
-Custom Run seed. Before Acts 2 and 3 begin, the mod recreates what the
+Custom Mode seed. Before Acts 2 and 3 begin, the mod recreates what the
 game would have generated for each act had you started with its seed.
 
 - The map comes from the game's `act_N_map` stream.
@@ -16,7 +16,7 @@ game would have generated for each act had you started with its seed.
   monster AI follow that act's seed.
 
 Collapse the panel to restore the original seed field and play a regular
-Custom Run. Multiplayer lobbies keep the single field and stay unchanged.
+run in Custom Mode. Multiplayer lobbies keep the single field and stay unchanged.
 
 ## Install
 
@@ -30,7 +30,7 @@ Custom Run. Multiplayer lobbies keep the single field and stay unchanged.
 - **Slay the Spire 2 v0.114.0, beta branch.** At release, 0.114 is only
   available on the beta branch. On any other build, the mod disables
   itself and explains why on screen.
-- **Singleplayer Custom Run.** Standard runs, dailies, Blitz, Dread and
+- **Singleplayer → Custom only.** Standard runs, Daily, Blitz, Dread and
   multiplayer are untouched.
 
 ## What it does not do
@@ -67,15 +67,15 @@ MIT licensed. Bug reports and seed reports are welcome in Issues.
 <details>
 <summary>简体中文说明</summary>
 
-打开单人自定义模式，点种子输入框上方的小箭头，就能在 ACT1 / ACT2 / ACT3 三行里分别填写种子。
+选择“单人模式 → 自定模式”，点种子输入框上方的小箭头，就能在 ACT1 / ACT2 / ACT3 三行里分别填写种子。
 
-第一幕沿用本局种子。进入第二、三幕时，模组会重现用该幕种子开局时的地图、事件及其顺序、普通与精英遭遇、首领（含 A10 双首领）和先古之民。根种子也会切换，事件结果、怪物组合和怪物 AI 随之改变。
+第一阶段沿用本局种子。进入第二和第三阶段时，模组会重现用该阶段的种子开局时的地图、事件及其顺序、普通战斗、精英战斗、Boss（含进阶10的“双重Boss”）和先古之民。根种子也会切换，事件结果、怪物组合和怪物 AI 随之改变。
 
 收起面板再开局，整局都按原版规则进行。多人模式不显示面板，对局也不受影响。
 
 **需要 Slay the Spire 2 v0.114.0（beta 分支）。** 版本不符时，模组会停用并在界面上说明原因。
 
-模组不支持多人模式，也不会重新生成第一幕。第一幕的遗物奖励、卡牌奖励稀有度和已见过的事件都会保留。如果两个存档的解锁进度不同，即使用同一个种子，也可能遇到不同的房间。
+模组不支持多人模式，也不会重新生成第一阶段。第一阶段的遗物奖励、卡牌奖励稀有度和已见过的事件都会保留。如果两个存档的解锁进度不同，即使用同一个种子，也可能遇到不同的房间。
 
 解压后，确认 `Slay the Spire 2/mods/StitchtheSpire2/` 下有 dll 和 json 文件，然后启动游戏并启用模组。
 

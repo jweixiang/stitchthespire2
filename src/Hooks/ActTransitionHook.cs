@@ -68,6 +68,8 @@ internal sealed class ActTransitionHook : ModHook
         bool stitched = StitchState.TryGetActSeedText(run, actIndex, out string seed);
         bool restore = StitchState.ShouldRestoreRunStreams(actIndex);
         bool installed = false;
+        bool relicFallback = false;
+        bool restoreFailed = false;
         if (stitched && ActRoomReplay.Trusted)
         {
             ModLog.Info($"[StitchtheSpire2] stitching act {actIndex + 1} from {seed}");
@@ -76,7 +78,7 @@ internal sealed class ActTransitionHook : ModHook
             if (replay != null && TrySwitch(run, actIndex, seed, replay))
             {
                 installed = true;
-                InstallRelicQueue(run, actIndex, seed, replay);
+                relicFallback = !InstallRelicQueue(run, actIndex, seed, replay);
                 ModLog.Info($"[StitchtheSpire2] act {actIndex + 1} rooms ready " +
                     $"(boss {replay.Rooms.Boss.Id}, ancient " +
                     $"{(replay.Rooms.HasAncient ? replay.Rooms.Ancient.Id.ToString() : "none")})");
@@ -89,17 +91,20 @@ internal sealed class ActTransitionHook : ModHook
 
         // An unsuccessful Act 3 following a successful Act 2 needs the same
         // return to the run seed as a blank Act 3. Never rewind untouched RNGs.
-        if (ModHealth.Usable && !installed && restore &&
-            TrySwitch(run, actIndex, run.Rng.StringSeed, null))
+        if (ModHealth.Usable && !installed && restore)
         {
-            InstallRelicQueue(run, actIndex, run.Rng.StringSeed);
+            restoreFailed = !TrySwitch(run, actIndex, run.Rng.StringSeed, null);
+            if (!restoreFailed)
+            {
+                relicFallback = !InstallRelicQueue(run, actIndex, run.Rng.StringSeed);
+            }
         }
 
         if (ModHealth.Usable)
         {
-            StitchState.RecordTransition(actIndex, installed);
-            SeedDisplay.ShowActSeed(run, actIndex);
+            StitchState.RecordTransition(actIndex, installed, relicFallback, restoreFailed);
         }
+        SeedDisplay.ShowActSeed(run, actIndex);
     }
 
     private static bool TrySwitch(RunState run, int actIndex, string seed, ActRoomReplayResult? replay)
@@ -148,7 +153,7 @@ internal sealed class ActTransitionHook : ModHook
     /// is the one the room install already computed; the blank-act path computes
     /// it for the run seed instead.
     /// </summary>
-    private static void InstallRelicQueue(
+    private static bool InstallRelicQueue(
         RunState run,
         int actIndex,
         string seedText,
@@ -159,20 +164,20 @@ internal sealed class ActTransitionHook : ModHook
         {
             ModLog.Warn(
                 $"[StitchtheSpire2] act {actIndex + 1}: no relic queue replay for {seedText}; " +
-                "shops and relic rewards keep the run's own history");
-            return;
+                "shops and relic rewards keep the previous queue");
+            return false;
         }
 
         int installed = RelicBagStitch.TryInstall(run, replay, out string reason);
         if (installed < 0)
         {
             ModLog.Warn(
-                $"[StitchtheSpire2] act {actIndex + 1}: the relic queue stays on the run's " +
-                $"own history ({reason})");
-            return;
+                $"[StitchtheSpire2] act {actIndex + 1}: keeping previous relic queue ({reason})");
+            return false;
         }
 
         ModLog.Info($"[StitchtheSpire2] act {actIndex + 1} relic queue -> {seedText} ({installed} relics)");
+        return true;
     }
 
     private static void ReseedStreams(RunState run, ulong rootSeed, string seedText)

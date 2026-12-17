@@ -123,9 +123,54 @@ internal static class L10n
             "本局的房間回放已停用：只有地圖跟隨每幕種子，事件、遭遇、首領和先古之民保持原版。" +
             "詳情見日誌。");
 
-    public static string StatusRecordRejected =>
-        Pick(
-            "The saved per-act run was not restored: {0}. Act 2/3 stay vanilla for this run.",
-            "未能恢复上次的拼接记录：{0}。本局第 2/3 幕保持原版。",
-            "未能恢復上次的拼接記錄：{0}。本局第 2/3 幕保持原版。");
+    public static string Outcome(ActOutcome result) => result switch
+    {
+        ActOutcome.Full => Pick("Full", "完整拼接", "完整拼接"),
+        ActOutcome.MapOnly => Pick("Map only", "仅地图", "僅地圖"),
+        ActOutcome.RelicFallback => Pick("Relic fallback", "遗物降级", "遺物降級"),
+        ActOutcome.MapOnlyRelicFallback => Pick("Map + old queue", "仅地图·遗物降级", "僅地圖·遺物降級"),
+        ActOutcome.RestoreFailed => Pick("RNG error", "随机流恢复失败", "隨機流恢復失敗"),
+        ActOutcome.LegacyStitched => Pick("Rooms switched", "房间已切换", "房間已切換"),
+        ActOutcome.RunSeed => Pick("Run seed", "本局种子", "本局種子"),
+        _ => Pick("Unplayed", "未进入", "未進入")
+    };
+
+    public static string LaterMapsOnly =>
+        Pick("Later maps only", "后续仅地图", "後續僅地圖");
+
+    public static string Input(string? seed) =>
+        Pick("Input  ", "输入　", "輸入　") + (seed switch
+        {
+            null => Pick("Unknown", "未知", "未知"),
+            "" => Pick("Blank", "留空", "留空"),
+            _ => seed
+        });
+
+    public static string RecordLabel(RecordNotice notice) => notice switch
+    {
+        RecordNotice.Missing => Pick("Record missing", "分幕记录缺失", "分幕記錄缺失"),
+        RecordNotice.Corrupt => Pick("Unreadable record", "分幕记录损坏", "分幕記錄損壞"),
+        RecordNotice.Mismatch => Pick("Save mismatch", "分幕记录不匹配", "分幕記錄不符"),
+        RecordNotice.Incompatible => Pick("Wrong version", "记录版本不兼容", "記錄版本不相容"),
+        RecordNotice.RestoreFailed => Pick("Restore failed", "恢复失败", "恢復失敗"),
+        RecordNotice.WriteFailed => Pick("Save error", "分幕写入失败", "分幕寫入失敗"),
+        RecordNotice.RecoveredMissing => Pick("Missing · recovered", "记录缺失·已恢复", "記錄缺失·已恢復"),
+        RecordNotice.RecoveredCorrupt => Pick("Damaged · recovered", "记录损坏·已恢复", "記錄損壞·已恢復"),
+        _ => ""
+    };
+
+    public static string RecordMessage(RecordNotice notice) => notice switch
+    {
+        RecordNotice.None => "",
+        RecordNotice.WriteFailed => Pick(
+            "Could not save the per-act record or backup. Continue may lose the seeds.",
+            "分幕记录或备份写入失败。继续游戏时可能无法恢复种子。",
+            "分幕記錄或備份寫入失敗。繼續遊戲時可能無法恢復種子。"),
+        RecordNotice.RecoveredMissing or RecordNotice.RecoveredCorrupt =>
+            RecordLabel(notice) + Pick(" from the matching backup.", "（已使用匹配的备份）", "（已使用相符的備份）"),
+        _ => RecordLabel(notice) + Pick(
+            ". Stitching stopped. Saved rooms and RNG streams may use different seeds. Check the log.",
+            "。拼接已停止，存档中的房间和随机流可能来自不同种子。详情见日志。",
+            "。拼接已停止，存檔中的房間和隨機流可能來自不同種子。詳情見日誌。")
+    };
 }

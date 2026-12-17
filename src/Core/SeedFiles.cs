@@ -3,6 +3,20 @@ using System.Text.Json.Serialization;
 
 namespace StitchtheSpire2.Core;
 
+// Kept as names in both files so a future reordering cannot change a save.
+[JsonConverter(typeof(JsonStringEnumConverter<ActOutcome>))]
+internal enum ActOutcome
+{
+    Unplayed,
+    RunSeed,
+    Full,
+    MapOnly,
+    RelicFallback,
+    MapOnlyRelicFallback,
+    RestoreFailed,
+    LegacyStitched
+}
+
 /// <summary>
 /// The live mirror of the Custom Run panel's three seed fields.
 /// Rewritten on every edit and emptied whenever the game exits, so the file
@@ -72,6 +86,16 @@ internal sealed class StitchActiveRunFile
     [JsonPropertyName("reseeded_acts")]
     public int? ReseededActs { get; set; }
 
+    // Keep typed spelling and blanks separate from the canonical seeds.
+    // Records before 1.0.4 cannot tell how the run seed was chosen.
+    [JsonPropertyName("inputs")]
+    public string?[]? Inputs { get; set; }
+
+    internal string?[] OriginalInputs() => Inputs ?? new string?[] { null, Act2, Act3 };
+
+    [JsonPropertyName("results")]
+    public ActOutcome[]? Results { get; set; }
+
     [JsonPropertyName("run_seed")]
     public string RunSeed { get; set; } = "";
 
@@ -115,6 +139,19 @@ internal sealed class StitchHistorySeedsFile
 
 internal sealed class StitchHistorySeedsEntry
 {
+    internal string[] Seeds() => new[]
+    {
+        string.IsNullOrEmpty(Act1) ? RunSeed : Act1,
+        string.IsNullOrEmpty(Act2) ? RunSeed : Act2,
+        string.IsNullOrEmpty(Act3) ? RunSeed : Act3
+    };
+
+    [JsonPropertyName("inputs")]
+    public string?[]? Inputs { get; set; }
+
+    [JsonPropertyName("results")]
+    public ActOutcome[]? Results { get; set; }
+
     [JsonPropertyName("start_time")]
     public long StartTime { get; set; }
 

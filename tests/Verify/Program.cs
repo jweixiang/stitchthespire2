@@ -26,7 +26,7 @@ using MegaCrit.Sts2.Core.Saves;
 using MegaCrit.Sts2.Core.Saves.Runs;
 using MegaCrit.Sts2.Core.Unlocks;
 
-class Program
+partial class Program
 {
     [ModuleInitializer]
     public static void Init()
@@ -269,19 +269,25 @@ class Program
         // queue. Its three slots must come from the act's seed instead.
         state.Players[0].InitializeSeed(s2);
         RunState shopReference = FreshRunWithBags(s2);
+        string stock = ShopSig(state.Players[0]);
         Check("a stitched act's shop stock matches a fresh run of that seed",
-            ShopSig(state.Players[0]) == ShopSig(shopReference.Players[0]));
+            stock == ShopSig(shopReference.Players[0]));
 
         // A blank act after a stitched one goes back to the run seed, queue included.
+        var remaining = state.Players[0].RelicGrabBag.ToSerializable().RelicIdLists.Values
+            .SelectMany(ids => ids).Select(id => id.ToString()).ToHashSet();
+        var consumed = reference.Players[0].RelicGrabBag.ToSerializable().RelicIdLists.Values
+            .SelectMany(ids => ids).Select(id => id.ToString()).Except(remaining).ToArray();
         object act3 = tryCompute.Invoke(null, new object[] { state, 2, s1 })!;
         installBags.Invoke(null, new object[] { state, act3, "" });
-        Check("a blank act after a stitched one restores the run seed's relic queue",
-            BagSig(state.Players[0].RelicGrabBag) == BagSig(FreshRunWithBags(s1).Players[0].RelicGrabBag));
+        Check("a blank act restores the run seed order without returning consumed shop stock",
+            stock.Split('|').All(consumed.Contains) &&
+            BagSig(state.Players[0].RelicGrabBag) == BagSigWithout(FreshRunWithBags(s1).Players[0].RelicGrabBag, consumed));
 
         // The installed queue keeps vanilla's never-offer-a-relic-twice rule:
         // owned relics and relics already offered in this run are dropped.
-        string ownedId = FirstNonStackableId(reference);
-        string offeredId = FirstIdExcept(reference, ownedId);
+        string ownedId = FirstNonStackableId(state);
+        string offeredId = FirstIdExcept(state, ownedId);
         AddOwnedRelic(state.Players[0], ownedId);
         state.AppendToMapPointHistory(
             MegaCrit.Sts2.Core.Map.MapPointType.Monster,
@@ -298,7 +304,7 @@ class Program
         Check("a relic already offered this run is not reinstalled",
             !BagContains(afterExclusions, offeredId));
         Check("everything else in the act's queue is unchanged",
-            afterExclusions == BagSigWithout(reference.Players[0].RelicGrabBag, ownedId, offeredId));
+            afterExclusions == BagSigWithout(reference.Players[0].RelicGrabBag, consumed.Append(ownedId).Append(offeredId).ToArray()));
 
         installBags.Invoke(null, new object[] { state, act2, "" });
         Check("installing the relic queue twice is idempotent",
@@ -438,13 +444,15 @@ class Program
 
     // GetRandomList's multiplayer flag skips the engine's discovery lookup.
     // This is the all-discovered selection path. Rooms still use one player.
-    static RunState GeneratedRun(string seed, int ascension = 0, ActModel first = null, UnlockState unlocks = null)
+    static RunState GeneratedRun(string seed, int ascension = 0, ActModel first = null, UnlockState unlocks = null,
+        ModifierModel modifier = null)
     {
         var rng = new MegaCrit.Sts2.Core.Random.Rng(StringHelper.GetDeterministicHashCode(seed), "act_selection");
         unlocks ??= UnlockState.all;
         var acts = ActModel.GetRandomList(rng, unlocks, true).ToList();
         if (first != null) acts[0] = first;
-        var run = RunState.CreateForTest(seed: seed, acts: acts, isCustomGame: true, ascensionLevel: ascension);
+        var run = RunState.CreateForTest(seed: seed, acts: acts, isCustomGame: true, ascensionLevel: ascension,
+            modifiers: modifier == null ? null : new[] { modifier });
         // Creating a fresh low-progress inventory needs Godot's SaveManager.
         // Apply the unlock filter to the test player before bags and rooms roll.
         var player = run.Players[0];
@@ -456,6 +464,7 @@ class Program
         SetField(RunManager.Instance, "<State>k__BackingField", run);
         SetField(RunManager.Instance, "<AscensionManager>k__BackingField",
             new AscensionManager(GameMode.Standard, ascension));
+        modifier?.OnRunCreated(run);
         RunManager.Instance.GenerateRooms();
         return run;
     }
@@ -561,6 +570,7 @@ class Program
         Begin(run);
         Call(replay, "SetTrustedForTest", false, "simulated mismatch");
         State("RefreshActiveRecord");
+        Enter(1);
         run.Rng.Shuffle.NextInt(10);
         run.Rng.Shuffle.NextInt(10);
         Continue(run);
@@ -730,6 +740,7 @@ class Program
         profileOverride.SetValue(null, 1);
 
         TransitionChecks(mod, active1Path);
+        OutcomeChecks(mod, dataDir);
 
         // SeedHash must produce the same base value RunRngSet does, including
         // the legacy "old..." seed format used by migrated saves.
@@ -818,7 +829,7 @@ class Program
             schemaElement.GetInt32() == 1,
             runFile.TryGetProperty("schema", out JsonElement schemaProbe) ? schemaProbe.ToString() : "<missing>");
         Check("run record carries the mod version",
-            StringProp(runFile, "mod_version") == "1.0.3", StringProp(runFile, "mod_version"));
+            StringProp(runFile, "mod_version") == "1.0.4", StringProp(runFile, "mod_version"));
         Check("run record carries a game version field",
             runFile.TryGetProperty("game_version", out _));
 
@@ -886,7 +897,7 @@ class Program
             BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
         Check("streams are not restored before a stitched act reseeded them",
             !(bool)shouldRestore.Invoke(null, new object[] { 2 }));
-        noteReseeded.Invoke(null, new object[] { 1, true });
+        noteReseeded.Invoke(null, new object[] { 1, true, false, false });
         Check("a stitched act marks the streams for restore on the next blank act",
             (bool)shouldRestore.Invoke(null, new object[] { 2 }));
         Check("act 1 never asks for a stream restore",
@@ -1024,8 +1035,8 @@ class Program
         var modVersionField = modHealthType.GetField("ModVersion",
             BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
 
-        Check("assembly reports mod version 1.0.3",
-            (string)modVersionField.GetValue(null) == "1.0.3");
+        Check("assembly reports mod version 1.0.4",
+            (string)modVersionField.GetValue(null) == "1.0.4");
 
         gameVersionProp.SetValue(null, "0.115.0");
 
@@ -1689,8 +1700,8 @@ class Program
         healthReset.Invoke(null, null);
 
         // ---- 12. The release manifest matches the code ----
-        Check("assembly version is 1.0.3.0",
-            mod.GetName().Version?.ToString() == "1.0.3.0",
+        Check("assembly version is 1.0.4.0",
+            mod.GetName().Version?.ToString() == "1.0.4.0",
             mod.GetName().Version?.ToString() ?? "<null>");
         Check("assembly-derived mod version matches the assembly version",
             (string)modVersionField.GetValue(null) == mod.GetName().Version?.ToString(3),

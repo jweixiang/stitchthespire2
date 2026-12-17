@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using HarmonyLib;
-using MegaCrit.Sts2.Core.Entities.Relics;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Modding;
 using StitchtheSpire2.Core;
@@ -62,8 +61,7 @@ public static class ModEntry
     /// Private/backing fields the mod reflects on at runtime. Missing the root
     /// seed backing field would leave events and monster AI on SEED1 while maps
     /// and rooms follow SEEDN, so it is treated as fatal just like a missing
-    /// critical hook. The relic grab bag fields are optional: without them an act
-    /// still stitches its map and rooms, but keeps the run's own relic queue.
+    /// critical hook.
     /// </summary>
     internal static IReadOnlyList<FieldRequirement> BuildFieldRequirements()
     {
@@ -84,16 +82,6 @@ public static class ModEntry
                 StitchState.ResolveStartTimeField(),
                 typeof(long),
                 false),
-            new FieldRequirement(
-                "RelicGrabBag._deques",
-                RelicBagStitch.DequesField,
-                typeof(Dictionary<RelicRarity, List<RelicModel>>),
-                false),
-            new FieldRequirement(
-                "RelicGrabBag._originalRelics",
-                RelicBagStitch.OriginalRelicsField,
-                typeof(List<RelicModel>),
-                false)
         };
     }
 }

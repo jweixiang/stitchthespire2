@@ -1,0 +1,262 @@
+using System.Reflection;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using HarmonyLib;
+using MegaCrit.Sts2.Core.Entities.Relics;
+using MegaCrit.Sts2.Core.Factories;
+using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Modifiers;
+using MegaCrit.Sts2.Core.Runs;
+using MegaCrit.Sts2.Core.Saves;
+
+partial class Program
+{
+    static bool FailRelicInstall(ref int __result)
+    {
+        __result = -1;
+        return false;
+    }
+
+    static SerializableRun SaveSnapshot(RunState run, long time) => new()
+    {
+        IsCustomGame = true,
+        GameMode = GameMode.Standard,
+        StartTime = time,
+        CurrentActIndex = run.CurrentActIndex,
+        Acts = run.Acts.Select(a => a.ToSave()).ToList(),
+        Players = run.Players.Select(p => p.ToSerializable()).ToList(),
+        Modifiers = run.Modifiers.Select(m => m.ToSerializable()).ToList(),
+        SerializableOdds = run.Odds.ToSerializable(),
+        SerializableSharedRelicGrabBag = run.SharedRelicGrabBag.ToSerializable(),
+        SerializableRng = run.Rng.ToSerializable(),
+        ExtraFields = run.ExtraFields.ToSerializable(),
+        EventsSeen = new(),
+        VisitedMapCoords = new(),
+        MapPointHistory = new()
+    };
+
+    static void OutcomeChecks(Assembly mod, string dir)
+    {
+        const long time = 88001;
+        string primary = Path.Combine(dir, "active_run1.json");
+        string backup = Path.Combine(dir, "active_run1.backup.json");
+        string history = Path.Combine(dir, "history_seeds1.json");
+        var state = mod.GetType("StitchtheSpire2.Core.StitchState");
+        var replay = mod.GetType("StitchtheSpire2.Core.ActRoomReplay");
+        var display = mod.GetType("StitchtheSpire2.UI.SeedDisplay");
+        var lang = mod.GetType("StitchtheSpire2.Core.L10n");
+        var transition = mod.GetType("StitchtheSpire2.Hooks.ActTransitionHook");
+        var loader = mod.GetType("StitchtheSpire2.Hooks.SavedRunHook");
+        object Call(Type type, string name, params object[] args) =>
+            AccessTools.Method(type, name).Invoke(null, args);
+        object State(string name, params object[] args) => Call(state, name, args);
+        string Notice() => AccessTools.Property(state, "Notice").GetValue(null).ToString();
+        string Text(RunState run) => (string)Call(display, "Readout", run, run.CurrentActIndex);
+        JsonElement History() => ReadJson(history).GetProperty("entries").GetProperty(time.ToString());
+        void Begin(RunState run, string second = "19", string third = "22")
+        {
+            State("ClearDraft");
+            State("SetDraftSeed", 1, second);
+            State("SetDraftSeed", 2, third);
+            State("BeginRun", run);
+        }
+        void Enter(RunState run, int index)
+        {
+            Call(transition, "BeforeSetAct", RunManager.Instance, index);
+            SetField(run, "_currentActIndex", index);
+        }
+        RunState Load(SerializableRun save)
+        {
+            State("OnProfileChanged", 1);
+            var loaded = RunState.FromSerializable(save);
+            SetField(RunManager.Instance, "<State>k__BackingField", loaded);
+            Call(loader, "AfterSavedRunLoaded", save);
+            return loaded;
+        }
+
+        Call(lang, "SetLanguageOverrideForTest", "zhs");
+        SetField(RunManager.Instance, "_startTime", time);
+        const string juzu = "RELIC.JUZU_BRACELET";
+        var target = GeneratedRun("48", modifier: ModelDb.Modifier<DeadlyEvents>().ToMutable());
+        var run = GeneratedRun("1", modifier: ModelDb.Modifier<DeadlyEvents>().ToMutable());
+        string shared = BagSig(run.SharedRelicGrabBag);
+        Begin(run, "48", "");
+        Check("Deadly Events removes Juzu before stitching and still passes room validation",
+            !BagContains(BagSig(run.Players[0].RelicGrabBag), juzu) &&
+            (bool)Call(replay, "VerifyAgainstLiveRun", run));
+        Enter(run, 1);
+        Check("1 -> 48 with Deadly Events matches the restricted queue and rooms",
+            BagSig(run.Players[0].RelicGrabBag) == BagSig(target.Players[0].RelicGrabBag) &&
+            RoomSig(run.Acts[1].GetRoomsDebug()) == RoomSig(target.Acts[1].GetRoomsDebug()) &&
+            BagSig(run.SharedRelicGrabBag) == shared);
+        Check("first common reward respects modifier removal",
+            RelicFactory.PullNextRelicFromFront(run.Players[0], RelicRarity.Common).Id.ToString() != juzu);
+        Enter(run, 2);
+        Check("blank Act 3 also preserves modifier removal",
+            !BagContains(BagSig(run.Players[0].RelicGrabBag), juzu));
+
+        var final = GeneratedRun("22");
+        run = GeneratedRun("1");
+        Begin(run);
+        Enter(run, 1);
+        Check("full readout and per-profile backup", Text(run) == "19 · 完整拼接" &&
+            File.ReadAllText(primary) == File.ReadAllText(backup));
+        run.Rng.Shuffle.NextInt(10);
+        run.Players[0].PlayerRng.Shops.NextInt(10);
+        var saved = SaveSnapshot(run, time);
+        var shuffle = run.Rng.Shuffle.NextInt();
+        var shops = run.Players[0].PlayerRng.Shops.NextInt();
+        string valid = File.ReadAllText(primary);
+        File.Delete(primary);
+        var loaded = Load(saved);
+        Check("missing primary recovers by seed and time, with a visible notice",
+            Notice() == "RecoveredMissing" && Text(loaded).Contains("已恢复") &&
+            File.Exists(primary) && loaded.Rng.Seed == run.Rng.Seed);
+        Check("recovery leaves the exact saved shuffle and shop progress intact",
+            loaded.Rng.Shuffle.NextInt() == shuffle && loaded.Players[0].PlayerRng.Shops.NextInt() == shops);
+        Enter(loaded, 2);
+        Check("recovered Act 3 still uses seed 22",
+            loaded.Rng.Seed == final.Rng.Seed &&
+            RoomSig(loaded.Acts[2].GetRoomsDebug()) == RoomSig(final.Acts[2].GetRoomsDebug()));
+        File.WriteAllText(primary, "{");
+        loaded = Load(saved);
+        Check("damaged primary recovers and drops transitions ahead of the game save",
+            Notice() == "RecoveredCorrupt" && loaded.Rng.Seed == run.Rng.Seed &&
+            ReadJson(primary).GetProperty("results")[2].GetString() == "Unplayed");
+        File.WriteAllText(primary, "{}");
+        loaded = Load(saved);
+        Check("valid JSON without run data also recovers from backup",
+            Notice() == "RecoveredCorrupt" && loaded.Rng.Seed == run.Rng.Seed);
+        var incomplete = JsonNode.Parse(valid);
+        incomplete.AsObject().Remove("results");
+        incomplete.AsObject().Remove("inputs");
+        File.WriteAllText(primary, incomplete.ToJsonString());
+        loaded = Load(saved);
+        Check("a partial 1.0.4 record cannot pass as a legacy record",
+            Notice() == "RecoveredCorrupt" && Text(loaded).Contains("完整拼接"));
+
+        File.Delete(primary);
+        File.Delete(backup);
+        loaded = Load(saved);
+        Check("no files with a switched player seed warns, preserves streams and stops stitching",
+            Notice() == "Missing" && Text(loaded).Contains("缺失") &&
+            !(bool)State("IsStitchedRun", loaded) && loaded.Rng.Shuffle.NextInt() == shuffle &&
+            loaded.Players[0].PlayerRng.Shops.NextInt() == shops && !File.Exists(primary));
+        var vanilla = Load(SaveSnapshot(GeneratedRun("1"), time));
+        Check("ordinary Custom Continue without records stays silent",
+            Notice() == "None" && Text(vanilla) == "");
+        File.WriteAllText(primary, "null");
+        loaded = Load(saved);
+        Check("unreadable record without a backup warns without overwriting it",
+            Notice() == "Corrupt" && Text(loaded).Contains("损坏") && File.ReadAllText(primary) == "null");
+        var changed = JsonNode.Parse(valid);
+        changed["start_time"] = time + 1;
+        File.WriteAllText(backup, changed.ToJsonString());
+        File.Delete(primary);
+        loaded = Load(saved);
+        Check("backup with same seed and wrong start time is ignored",
+            Notice() == "Missing" && !(bool)State("IsStitchedRun", loaded) && !File.Exists(primary));
+        File.WriteAllText(primary, changed.ToJsonString());
+        File.WriteAllText(backup, valid);
+        loaded = Load(saved);
+        Check("mismatched primary is not bypassed by a matching backup",
+            Notice() == "Mismatch" && !(bool)State("IsStitchedRun", loaded));
+        changed["start_time"] = time;
+        changed["schema"] = 99;
+        File.WriteAllText(primary, changed.ToJsonString());
+        loaded = Load(saved);
+        Check("unsupported primary is not bypassed by a matching backup",
+            Notice() == "Incompatible" && Text(loaded).Contains("不兼容"));
+        changed["schema"] = 1;
+        changed["act2"] = "20";
+        File.WriteAllText(primary, changed.ToJsonString());
+        loaded = Load(saved);
+        Check("a valid-looking record with the wrong act seed cannot change the root",
+            Notice() == "Mismatch" && loaded.Rng.Seed == new RunRngSet("1").Seed);
+        State("RecordHistorySeeds", saved);
+        Check("a refused act seed cannot leak into history", !File.Exists(history));
+        State("OnSavedRunAbandoned");
+        Check("abandon clears backup and warning", !File.Exists(backup) && Notice() == "None");
+
+        run = GeneratedRun("1");
+        Begin(run, "19", "");
+        Call(replay, "SetTrustedForTest", false, "test");
+        Enter(run, 1);
+        Check("map-only readout shows partial success", Text(run) == "19 · 仅地图");
+        saved = SaveSnapshot(run, time);
+        loaded = Load(saved);
+        State("SetDraftSeed", 0, "DIFFERENT");
+        State("RecordHistorySeeds", saved);
+        var entry = History();
+        Check("map-only and unplayed results persist separately from effective map seeds",
+            Text(loaded) == "19 · 仅地图" && entry.GetProperty("results")[1].GetString() == "MapOnly" &&
+            entry.GetProperty("results")[2].GetString() == "Unplayed" && StringProp(entry, "act3") == "1");
+        Check("history retains blank ACT1 and ACT3 after restart and draft edits",
+            entry.GetProperty("inputs").EnumerateArray().Select(e => e.GetString())
+                .SequenceEqual(new[] { "", "19", "" }));
+        run = GeneratedRun("1");
+        Begin(run, "19", "1");
+        var fault = new Harmony("stitch.verify.relicfailure");
+        var install = AccessTools.Method(mod.GetType("StitchtheSpire2.Core.RelicBagStitch"), "TryInstall");
+        var before = BagSig(run.Players[0].RelicGrabBag);
+        fault.Patch(install, prefix: new HarmonyMethod(typeof(Program), nameof(FailRelicInstall)));
+        try { Enter(run, 1); }
+        finally { fault.Unpatch(install, HarmonyPatchType.All, fault.Id); }
+        Check("relic failure keeps previous bag and reports partial success",
+            Text(run) == "19 · 遗物降级" && BagSig(run.Players[0].RelicGrabBag) == before);
+        saved = SaveSnapshot(run, time);
+        loaded = Load(saved);
+        Check("relic fallback survives a real reload and still restores the act root",
+            Text(loaded) == "19 · 遗物降级" && loaded.Rng.Seed == new RunRngSet("19").Seed);
+        Call(lang, "SetLanguageOverrideForTest", "zht");
+        Check("Traditional Chinese fallback text", Text(loaded).Contains("遺物降級"));
+        Call(lang, "SetLanguageOverrideForTest", "eng");
+        Check("English fallback text", Text(loaded).Contains("Relic fallback"));
+        Enter(loaded, 2);
+        saved = SaveSnapshot(loaded, time);
+        State("OnProfileChanged", 1);
+        State("RecordHistorySeeds", saved);
+        entry = History();
+        Check("menu abandon keeps fallback and explicitly repeated run seed",
+            entry.GetProperty("results")[1].GetString() == "RelicFallback" &&
+            entry.GetProperty("inputs")[2].GetString() == "1" &&
+            entry.GetProperty("results")[2].GetString() == "Full");
+        run = GeneratedRun("1");
+        Begin(run, "i9", "oI");
+        Enter(run, 1);
+        saved = SaveSnapshot(run, time);
+        loaded = Load(saved);
+        State("RecordHistorySeeds", saved);
+        entry = History();
+        Check("literal inputs survive Continue separately from canonical seeds",
+            entry.GetProperty("inputs")[1].GetString() == "i9" &&
+            entry.GetProperty("inputs")[2].GetString() == "oI" &&
+            StringProp(entry, "act2") == "19" && StringProp(entry, "act3") == "01");
+        var legacy = JsonNode.Parse(valid);
+        legacy["mod_version"] = "1.0.3";
+        legacy.AsObject().Remove("inputs");
+        legacy.AsObject().Remove("results");
+        File.WriteAllText(primary, legacy.ToJsonString());
+        loaded = Load(saved);
+        Check("1.0.3 restores its root without inventing an old relic result or ACT1 input",
+            loaded.Rng.Seed == new RunRngSet("19").Seed && Text(loaded).Contains("Rooms switched") &&
+            ReadJson(primary).GetProperty("inputs")[0].ValueKind == JsonValueKind.Null);
+        State("OnSavedRunAbandoned");
+        Directory.CreateDirectory(primary);
+        try
+        {
+            run = GeneratedRun("1");
+            Begin(run);
+            Check("failed writes warn without disabling the live run",
+                Notice() == "WriteFailed" && Text(run).Contains("Save error") && (bool)State("IsStitchedRun", run));
+        }
+        finally { Directory.Delete(primary); }
+        State("RefreshActiveRecord");
+        Check("a successful retry clears the warning", Notice() == "None" && File.Exists(backup));
+        State("OnSavedRunAbandoned");
+        State("ClearDraft");
+        Call(lang, "SetLanguageOverrideForTest", (object)null);
+        SetField(RunManager.Instance, "_startTime", 0L);
+        SetField(RunManager.Instance, "<State>k__BackingField", null);
+    }
+}

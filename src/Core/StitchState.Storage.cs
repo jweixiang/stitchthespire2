@@ -80,6 +80,13 @@ internal static partial class StitchState
     /// in another profile can therefore never overwrite this profile's record.
     /// </summary>
     private static string ActiveRunPath => Path.Combine(Dir, $"active_run{CurrentProfileId()}.json");
+    private static string BackupPath => Path.Combine(Dir, $"active_run{CurrentProfileId()}.backup.json");
+
+    private static void DeleteActiveRecord()
+    {
+        TryDelete(BackupPath);
+        TryDelete(ActiveRunPath);
+    }
 
     /// <summary>
     /// Per-act seeds for finished runs, keyed by the run-history entry's start
@@ -178,36 +185,71 @@ internal static partial class StitchState
         }
     }
 
+    private static StitchActiveRunFile SnapshotActiveRun() => new()
+    {
+        Schema = RecordSchema,
+        ModVersion = ModHealth.ModVersion,
+        GameVersion = ModHealth.GameVersion,
+        RunSeed = _key,
+        StartTime = _startTime,
+        ReplayTrusted = ActRoomReplay.Trusted,
+        FixedFirstAct = FixedFirstAct,
+        ReseededActs = (WasReseeded(1) ? 2 : 0) | (WasReseeded(2) ? 4 : 0),
+        Inputs = _inputs,
+        Results = _results,
+        Act1 = ActiveSeeds[0],
+        Act2 = ActiveSeeds[1],
+        Act3 = ActiveSeeds[2]
+    };
+
     private static void PersistActiveRun()
     {
         try
         {
-            WriteJson(ActiveRunPath, new StitchActiveRunFile
+            var record = SnapshotActiveRun();
+            WriteJson(ActiveRunPath, record);
+            // Recovery requires a positive, exact start time on both sides.
+            if (record.StartTime > 0)
             {
-                Schema = RecordSchema,
-                ModVersion = ModHealth.ModVersion,
-                GameVersion = ModHealth.GameVersion,
-                RunSeed = _key,
-                StartTime = _startTime,
-                ReplayTrusted = ActRoomReplay.Trusted,
-                FixedFirstAct = FixedFirstAct,
-                ReseededActs = _reseededActs,
-                Act1 = ActiveSeeds[0],
-                Act2 = ActiveSeeds[1],
-                Act3 = ActiveSeeds[2]
-            });
+                WriteJson(BackupPath, record);
+            }
+            if (Notice == RecordNotice.WriteFailed)
+            {
+                SetNotice(RecordNotice.None);
+            }
         }
         catch (Exception e)
         {
+            SetNotice(RecordNotice.WriteFailed, CurrentRun);
             Warn($"[StitchtheSpire2] could not persist the active run seeds: {e.Message}");
         }
     }
 
-    /// <summary>Reads this profile's active_runN.json and checks it describes the loaded save.</summary>
-    private static StitchActiveRunFile? FindMatchingActiveRun(string key, long startTime)
+    // A mismatched or unsupported primary is never bypassed with an older copy.
+    private static StitchActiveRunFile? FindMatchingActiveRun(string key, long startTime, out RecordNotice notice)
     {
-        StitchActiveRunFile? file = ReadActiveRunFile(ActiveRunPath);
-        return Matches(file, key, startTime) ? file : null;
+        var file = ReadActiveRunFile(ActiveRunPath, out notice);
+        if (file != null)
+        {
+            if (!Matches(file, key, startTime))
+            {
+                notice = RecordNotice.Mismatch;
+                return null;
+            }
+            return file;
+        }
+
+        if (startTime > 0)
+        {
+            var backup = ReadActiveRunFile(BackupPath, out _);
+            if (backup != null && backup.StartTime == startTime && backup.RunSeed == key)
+            {
+                notice = notice == RecordNotice.Missing
+                    ? RecordNotice.RecoveredMissing : RecordNotice.RecoveredCorrupt;
+                return backup;
+            }
+        }
+        return null;
     }
 
     private static bool Matches(StitchActiveRunFile? file, string key, long startTime)
@@ -283,7 +325,14 @@ internal static partial class StitchState
     {
         try
         {
-            StitchHistorySeedsFile file = ReadHistorySeedsFile() ?? new StitchHistorySeedsFile();
+            StitchHistorySeedsFile? existing = ReadHistorySeedsFile();
+            if ((existing == null && File.Exists(HistorySeedsPath)) ||
+                (existing != null && existing.Schema != StitchHistorySeedsFile.SchemaVersion))
+            {
+                Warn("[StitchtheSpire2] preserving unreadable or incompatible run-history seeds");
+                return;
+            }
+            var file = existing ?? new StitchHistorySeedsFile();
             file.Schema = StitchHistorySeedsFile.SchemaVersion;
             file.Entries ??= new Dictionary<string, StitchHistorySeedsEntry>();
 
@@ -315,7 +364,7 @@ internal static partial class StitchState
     }
 
     /// <summary>The per-act seed record of the history entry that started at <paramref name="startTime"/>.</summary>
-    private static bool TryReadHistorySeedsEntry(long startTime, out StitchHistorySeedsEntry entry)
+    internal static bool TryReadHistorySeedsEntry(long startTime, out StitchHistorySeedsEntry entry)
     {
         entry = null!;
         if (startTime == 0)
@@ -361,20 +410,37 @@ internal static partial class StitchState
     private static string HistoryKey(long startTime) =>
         startTime.ToString(CultureInfo.InvariantCulture);
 
-    private static StitchActiveRunFile? ReadActiveRunFile(string path)
+    private static StitchActiveRunFile? ReadActiveRunFile(string path, out RecordNotice notice)
     {
+        notice = RecordNotice.None;
         try
         {
-            if (!File.Exists(path))
+            var file = JsonSerializer.Deserialize<StitchActiveRunFile>(File.ReadAllText(path));
+            // Let the version gate report incompatibility even when a future
+            // format has different fields. Never restore a backup over it.
+            if (file != null && !string.IsNullOrWhiteSpace(file.RunSeed) && !TryValidateRecord(file, out _))
             {
-                return null;
+                return file;
             }
-            return JsonSerializer.Deserialize<StitchActiveRunFile>(File.ReadAllText(path));
+            if (file == null || string.IsNullOrWhiteSpace(file.RunSeed) ||
+                (string.IsNullOrWhiteSpace(file.Act2) && string.IsNullOrWhiteSpace(file.Act3)) ||
+                (!string.IsNullOrEmpty(file.Act1) && file.Act1 != file.RunSeed) ||
+                file.StartTime < 0 || !ValidResults(file))
+            {
+                throw new JsonException("missing or inconsistent act data");
+            }
+            return file;
         }
-        catch
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
         {
-            return null;
+            notice = RecordNotice.Missing;
         }
+        catch (Exception e)
+        {
+            notice = RecordNotice.Corrupt;
+            Warn($"[StitchtheSpire2] cannot read {Path.GetFileName(path)}: {e.Message}");
+        }
+        return null;
     }
 
     private static void WriteJson<T>(string path, T payload)

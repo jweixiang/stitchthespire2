@@ -602,17 +602,17 @@ internal static class SeedPanel
         }
 
         string text = "";
-        if (!ActRoomReplay.Trusted)
+        if (StitchState.RecordIssue.Length > 0)
+        {
+            text = StitchState.RecordIssue;
+        }
+        else if (!ActRoomReplay.Trusted)
         {
             text = L10n.StatusReplayUnavailable;
             if (!string.IsNullOrEmpty(ActRoomReplay.Reason))
             {
                 text += "\n" + ActRoomReplay.Reason;
             }
-        }
-        else if (!string.IsNullOrEmpty(StitchState.RecordIssue))
-        {
-            text = string.Format(L10n.StatusRecordRejected, StitchState.RecordIssue);
         }
 
         label.Text = text;

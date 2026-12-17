@@ -9,7 +9,7 @@ Each of the mod's four layers has a separate job.
 | Entry | `src/ModEntry.cs` | load persisted state, install hooks, run the startup guard |
 | Hooks | `src/Hooks/` | connect Harmony patches to game lifecycle methods, with one component per integration point |
 | Core | `src/Core/` | manage run state, seed files, room replay, relic queues, health checks, logging and L10N |
-| UI | `src/UI/` | the Custom Run three-row seed box, the top-right seed readout, and the Run History seed labels |
+| UI | `src/UI/` | the Custom Mode three-row seed box, the top-right seed readout, and the Run History seed labels |
 
 The code below the hook layer uses plain C# and has no Harmony dependency.
 That lets the offline verifier load the assembly outside Godot and test
@@ -38,7 +38,7 @@ Several timing constraints in v0.115.0 rule out replacing the core patches.
   would require extra state or give up control over timing without adding
   functionality.
 * There are no public events for ending a run, loading or abandoning a save,
-  quitting or setting up the Custom Run screen.
+  quitting or setting up the Custom Mode screen.
 
 Revisit the decision if the game adds a hook before map generation.
 The migration options under "Can these patches become normal components"
@@ -139,7 +139,7 @@ The choice of API depends on when each callback runs.
 | profile switch | `SaveManager.ProfileIdChanged` event | The event fires after `SwitchProfileId` writes the profile file. Only the current prefix guarantees that code running inside the switch sees the new profile. |
 | saved run load | none | **No.** `InitializeSavedRun` is private and has no event. |
 | run end / saved-run abandon | none | **No.** No `RunEnded` event in this build. |
-| custom run screen | none (`_Ready`/initializers are plain methods) | **No clean event.** A Godot scene-tree signal could detect the screen, but it is more fragile than the `_Ready` hook. |
+| Custom Mode screen | none (`_Ready`/initializers are plain methods) | **No clean event.** A Godot scene-tree signal could detect the screen, but it is more fragile than the `_Ready` hook. |
 | quit | none | **No.** `NGame.Quit` has no event. |
 
 In v0.115.0, neither map generation nor act transitions expose a public
@@ -159,7 +159,7 @@ If a future version lets us remove patches, try the changes in this order.
 
 `StitchState` keeps the seeds you're editing separate from those in use.
 
-* `DraftSeeds` holds the three Custom Run fields. Each edit updates
+* `DraftSeeds` holds the three Custom Mode fields. Each edit updates
   `run_seeds.json`. Startup and exit both clear the draft.
 * `ActiveSeeds` holds the seeds used to start the current run.
   `active_runN.json` preserves them for Continue.
@@ -185,11 +185,13 @@ bags, then shared Ancients, then acts 1 through N. It returns the target
 startup, the mod replays the run seed and compares the rooms with the ones
 the game just generated. If they differ, only maps use per-act seeds.
 
-`RelicBagStitch` copies the new queue into the player's `RelicGrabBag`,
-excluding relics the player owns, has been offered or has lost. Shops and
-rewards share this queue. Reseeding `PlayerRng.Shops` alone would change
-only the rarities. Updating the optional `_deques` and `_originalRelics`
-fields in place keeps existing references to the bag valid.
+`RelicBagStitch` takes the live player's remaining relic IDs from
+`ToSerializable()`, drops owned non-stackables, offers and losses, then
+sorts each rarity by the replay's order. Relics missing from the live bag
+stay out, including removals by modifiers such as Deadly Events. The
+public `LoadFromSerializable()` applies that order to the existing bag.
+The original snapshot is available for rollback. Neither the shared chest
+bag nor the modifier setup hooks are touched.
 
 ## Adding a hook
 
@@ -199,7 +201,7 @@ fields in place keeps existing references to the bag valid.
 2. Add the component to `HookCatalog.All`.
 3. Add or extend a check in `tests/Verify/Program.cs` if the target is new.
 4. Run `./scripts/verify.ps1`. The startup guard will also report a missing
-   critical target in game through the Custom Run banner.
+   critical target in game through the Custom Mode banner.
 
 ## Startup guard
 
@@ -207,19 +209,18 @@ After installation, `ModHealth` checks the bindings, reflected fields and
 game version once.
 
 * A missing required binding or field sets the state to `Disabled`. Stitching
-  stops and the Custom Run screen explains why.
+  stops and the Custom Mode screen explains why.
 * A missing optional binding sets the state to `Degraded`. Stitching continues.
 * Game versions below `0.115.0` trigger `Disabled`. Newer builds run as
   `Unverified` with one warning. The tested build `0.115.0` reports `Ok`.
 
 Two fields are required. The mod uses `RunRngSet.<Seed>k__BackingField` to
 switch the root seed and `ActModel._sharedAncientSubset` to roll back room
-changes. Without `RelicGrabBag._deques` and `RelicGrabBag._originalRelics`,
-maps and rooms still change but the run keeps its own relic queue. Without
-`RunManager._startTime`, Continue matches the record by seed text alone.
+changes. Without `RunManager._startTime`, Continue can match the primary by
+seed text alone. Automatic backup recovery requires a known start time.
 
 During play, `ModHealth` raises `Changed` when the state becomes `Degraded`
-or `Disabled`. The Custom Run panel listens for that event. If a root seed
+or `Disabled`. The Custom Mode panel listens for that event. If a root seed
 write fails, the panel immediately switches to the same banner used at
 startup. The mod reads `ModVersion` from the assembly's informational
 version to keep the project `Version`, manifest and saved records in sync.
@@ -232,12 +233,29 @@ the startup check. In `active_runN.json`, `replay_trusted` holds the result.
 `VerifyAgainstLiveRun`. `AdoptFromSave` restores that result. If the
 original check failed, the run still stitches only maps after a restart.
 
-Schema 1 now includes `fixed_first_act` and `reseeded_acts`. Bit N is set
-when the mod successfully reseeds act N, counting from zero. Continue reads
-the loaded act's bit to decide whether to restore its root seed. An act left
-blank resets the streams only if the previous act switched them. Records
-from 1.0.2 and earlier lack the bitmask. For those records, the mod infers a
-previous switch only if the replay passed its check.
+Schema 1 keeps `fixed_first_act` and the zero-based `reseeded_acts` mask.
+Version 1.0.4 adds `inputs` with the literal field values and `results`
+with the named `ActOutcome` of each act. The mask is derived from those
+outcomes for older readers. The seed fields still hold canonical values.
+The history store keeps effective map seeds alongside the same two arrays.
+An unplayed act is explicitly marked. Older history entries still show
+just their seed. Upgraded active records cannot recover the first field's
+original spelling or the success of earlier relic queue switches.
+
+`StitchState.Resume` discards outcomes beyond the saved act in case a
+transition reached disk before the game saved. For 1.0.3 it reads the mask.
+For earlier versions it uses the replay verdict and configured seeds.
+It compares the loaded solo player's RNG seed with the hash of the expected
+seed text before applying the root. The saved streams remain untouched.
+
+For runs with a positive start time, each update also writes a second
+atomic copy at `active_runN.backup.json`. A missing or unreadable primary
+permits recovery only for the same profile, seed and exact nonzero start
+time. A mismatched or incompatible primary stops recovery. Missing files
+alone are normal for an unstitched run in Custom Mode. An active session or a
+different player RNG seed can reveal a lost record when both copies are
+gone. The mod warns in the readout and panel and stops stitching in that
+case. It never reconstructs a seed string from RNG state.
 
 ## Verification
 

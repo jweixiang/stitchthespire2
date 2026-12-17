@@ -6,62 +6,59 @@ using StitchtheSpire2.Core;
 
 namespace StitchtheSpire2.UI;
 
-/// <summary>
-/// Keeps the run screen's top-right seed readout (the %DebugSeed label) in step with the
-/// act that is actually being played.
-///
-/// Vanilla writes that label exactly once, in NRun._Ready, from RunState.Rng.StringSeed —
-/// the run seed, which stays SEED1 for the whole run. Once Act 2/3 are stitched from their
-/// own seeds, the run seed no longer describes the map on screen, so the readout is
-/// refreshed at every act transition and whenever a mid-run save is loaded.
-/// </summary>
+/// <summary>Refresh the vanilla seed label after setup, Continue and each switch.</summary>
 internal static class SeedDisplay
 {
-    private const string LabelPath = "%DebugSeed";
-
-    /// <summary>
-    /// Called on every act transition, before the act's map is generated. Shows the
-    /// act's stitched seed when it has one; otherwise it puts the run seed back, so
-    /// an unstitched Act 3 does not keep showing the seed Act 2 was built from.
-    /// </summary>
-    public static void ShowActSeed(RunState run, int actIndex)
+    internal static string Readout(RunState run, int actIndex)
     {
-        SetText(StitchState.TryGetActSeedText(run, actIndex, out string seed)
-            ? seed
-            : run.Rng.StringSeed);
+        var notice = StitchState.NoticeFor(run);
+        if (!StitchState.IsStitchedRun(run))
+        {
+            // Do not present the vanilla string seed as the source of saved
+            // rooms after a refused Continue. Leave ordinary runs untouched.
+            return L10n.RecordLabel(notice);
+        }
+
+        string seed = StitchState.TryGetActSeedText(run, actIndex, out string target)
+            ? target : run.Rng.StringSeed;
+        string status = actIndex == 0 && !ActRoomReplay.Trusted
+            ? L10n.LaterMapsOnly
+            : L10n.Outcome(StitchState.ResultFor(actIndex));
+        string warning = notice == RecordNotice.None ? "" : " · " + L10n.RecordLabel(notice);
+        return $"{seed} · {status}{warning}";
     }
 
-    /// <summary>
-    /// A run node is built both for a new run and for a saved run, so this also covers
-    /// loading a save that is already in Act 2 or 3.
-    /// </summary>
+    public static void ShowActSeed(RunState run, int actIndex) =>
+        UpdateLabel(run, actIndex, NRun.Instance);
+
     internal static void OnRunReady(NRun __instance)
     {
-        RunState? run = RunManager.Instance?.DebugOnlyGetState();
-        if (run == null || run.CurrentActIndex <= 0)
+        if (RunManager.Instance?.DebugOnlyGetState() is RunState run)
         {
-            return;
-        }
-        if (StitchState.TryGetActSeedText(run, run.CurrentActIndex, out string seed))
-        {
-            SetText(seed, __instance);
+            UpdateLabel(run, run.CurrentActIndex, __instance);
         }
     }
 
-    private static void SetText(string text, NRun? run = null)
+    private static void UpdateLabel(RunState run, int actIndex, NRun? node)
     {
-        run ??= NRun.Instance;
-        if (run == null || !GodotObject.IsInstanceValid(run))
+        if (node == null || !GodotObject.IsInstanceValid(node) ||
+            actIndex < 0 || actIndex >= StitchState.ActCount)
         {
             return;
         }
 
-        MegaLabel? label = run.GetNodeOrNull<MegaLabel>(LabelPath);
-        if (label == null || !GodotObject.IsInstanceValid(label))
+        string text = Readout(run, actIndex);
+        if (text.Length == 0)
         {
             return;
         }
 
-        label.SetTextAutoSize(text);
+        var label = node.GetNodeOrNull<MegaLabel>("%DebugSeed");
+        if (label != null && GodotObject.IsInstanceValid(label))
+        {
+            label.SetTextAutoSize(text);
+            label.TooltipText = L10n.RecordMessage(StitchState.NoticeFor(run));
+            label.MouseFilter = Control.MouseFilterEnum.Pass;
+        }
     }
 }

@@ -41,7 +41,7 @@ internal static class RunHistorySeeds
             if (mapPointHistory == null ||
                 history == null ||
                 history.StartTime == 0 ||
-                !StitchState.TryGetHistorySeeds(history.StartTime, out string[] seeds))
+                !StitchState.TryReadHistorySeedsEntry(history.StartTime, out var record))
             {
                 return;
             }
@@ -52,6 +52,7 @@ internal static class RunHistorySeeds
                 return;
             }
 
+            string[] seeds = record.Seeds();
             int act = 0;
             foreach (Node child in acts.GetChildren())
             {
@@ -64,7 +65,7 @@ internal static class RunHistorySeeds
                     break;
                 }
 
-                AddSeedLabel(entry, seeds[act]);
+                AddSeedLabel(entry, seeds[act], record, act);
                 act++;
             }
         }
@@ -74,7 +75,7 @@ internal static class RunHistorySeeds
         }
     }
 
-    private static void AddSeedLabel(NActHistoryEntry entry, string seed)
+    private static void AddSeedLabel(NActHistoryEntry entry, string seed, StitchHistorySeedsEntry record, int act)
     {
         if (string.IsNullOrEmpty(seed) ||
             entry.GetNodeOrNull<Label>(LabelName) != null)
@@ -82,18 +83,31 @@ internal static class RunHistorySeeds
             return;
         }
 
+        string text = seed;
+        string tooltip = seed;
+        if (record.Results is { Length: StitchState.ActCount } results)
+        {
+            text += "\n" + L10n.Outcome(results[act]);
+            tooltip = text;
+            if (record.Inputs is { Length: StitchState.ActCount } inputs)
+            {
+                tooltip += "\n" + L10n.Input(inputs[act]);
+            }
+        }
+
         Label? title = entry.GetNodeOrNull<Label>(TitlePath);
         var label = new Label
         {
             Name = LabelName,
-            Text = seed,
-            TooltipText = seed,
+            Text = text,
+            TooltipText = tooltip,
+            TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
             CustomMinimumSize = new Vector2(LabelWidth, 0),
             HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Center,
             SizeFlagsHorizontal = Control.SizeFlags.ShrinkBegin,
             SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
-            MouseFilter = Control.MouseFilterEnum.Ignore
+            MouseFilter = Control.MouseFilterEnum.Pass
         };
 
         CopyLabelStyle(title, label);

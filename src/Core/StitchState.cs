@@ -4,7 +4,6 @@ using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Runs;
-using MegaCrit.Sts2.Core.Saves;
 
 namespace StitchtheSpire2.Core;
 
@@ -49,7 +48,8 @@ internal static partial class StitchState
 
     // The sidecar may be ahead of the game save during a transition.
     // Store each act's outcome separately so Continue can use the loaded index.
-    private static int _reseededActs;
+    private static ActOutcome[] _results = new ActOutcome[ActCount];
+    private static string?[] _inputs = new string?[ActCount];
     internal static bool FixedFirstAct { get; private set; }
 
     internal static bool Supports(RunState run) =>
@@ -60,12 +60,18 @@ internal static partial class StitchState
     /// <summary>False when the 1.0 startup guard disabled the mod for this session.</summary>
     private static bool _enabled = true;
 
-    /// <summary>
-    /// Why the saved per-act record was refused (schema/version mismatch). Shown
-    /// on the Custom Run panel next time, so a failed Continue is visible in
-    /// game instead of only in the log.
-    /// </summary>
-    public static string RecordIssue { get; private set; } = "";
+    internal static RecordNotice Notice { get; private set; }
+    public static string RecordIssue => L10n.RecordMessage(Notice);
+    private static RunState? _noticeRun;
+
+    internal static RecordNotice NoticeFor(RunState run) =>
+        ReferenceEquals(run, _noticeRun) ? Notice : RecordNotice.None;
+
+    private static void SetNotice(RecordNotice notice, RunState? run = null)
+    {
+        Notice = notice;
+        _noticeRun = run;
+    }
 
     /// <summary>True when ACT2 or ACT3 has a draft seed, i.e. this run needs stitching.</summary>
     public static bool HasStitchSeeds =>
@@ -103,7 +109,7 @@ internal static partial class StitchState
             return;
         }
 
-        string value = SeedHelper.CanonicalizeSeed(text ?? "");
+        string value = text ?? "";
         if (DraftSeeds[act] == value)
         {
             return;
@@ -191,11 +197,18 @@ internal static partial class StitchState
     public static bool ApplyRootSeedForCurrentRun()
     {
         RunState? run = RunManager.Instance?.DebugOnlyGetState();
-        if (run == null || !WasReseeded(run.CurrentActIndex))
+        if (run == null || !IsStitchedRun(run))
         {
             return false;
         }
-        return ApplyRootSeed(run, run.CurrentActIndex);
+        int act = run.CurrentActIndex;
+        if (act <= 0 || act >= ActCount)
+        {
+            return false;
+        }
+        // If returning to the run seed failed, the previous streams survived.
+        int source = _results[act] == ActOutcome.RestoreFailed ? act - 1 : act;
+        return WasReseeded(source) && ApplyRootSeed(run, source);
     }
 
     private static FieldInfo? _rootSeedField;
@@ -259,8 +272,10 @@ internal static partial class StitchState
     /// </summary>
     private static void FailStitching(string reason)
     {
+        var run = CurrentRun;
         ModHealth.Disable(reason);
         SetEnabled(false);
+        SetNotice(RecordNotice.RestoreFailed, run);
     }
 
     /// <summary>
@@ -280,6 +295,7 @@ internal static partial class StitchState
     /// </summary>
     public static void OnMultiplayerRunStarted()
     {
+        SetNotice(RecordNotice.None);
         ClearActiveMemory();
     }
 
@@ -292,6 +308,7 @@ internal static partial class StitchState
 
     internal static bool BeginRunWithSelection(RunState run, bool fixedFirstAct)
     {
+        SetNotice(RecordNotice.None);
         if (!_enabled || !Supports(run))
         {
             ClearActiveMemory();
@@ -299,9 +316,9 @@ internal static partial class StitchState
         }
 
         FixedFirstAct = fixedFirstAct;
-        // A new singleplayer Custom Run supersedes any earlier refused record.
-        RecordIssue = "";
-        _reseededActs = 0;
+        _inputs = (string[])DraftSeeds.Clone();
+        _results = new ActOutcome[ActCount];
+        _results[0] = ActOutcome.RunSeed;
 
         CurrentRun = run;
         _key = run.Rng.StringSeed;
@@ -320,9 +337,9 @@ internal static partial class StitchState
         }
 
         // Act 1 is the run's own seed; ACT2/ACT3 are what the player typed.
-        ActiveSeeds[0] = string.IsNullOrEmpty(_key) ? DraftSeeds[0] : _key;
-        ActiveSeeds[1] = DraftSeeds[1];
-        ActiveSeeds[2] = DraftSeeds[2];
+        ActiveSeeds[0] = string.IsNullOrEmpty(_key) ? SeedHelper.CanonicalizeSeed(DraftSeeds[0]) : _key;
+        ActiveSeeds[1] = SeedHelper.CanonicalizeSeed(DraftSeeds[1]);
+        ActiveSeeds[2] = SeedHelper.CanonicalizeSeed(DraftSeeds[2]);
 
         _runStitches = PanelExpanded && HasStitchSeeds;
         if (_runStitches)
@@ -355,169 +372,6 @@ internal static partial class StitchState
     }
 
     /// <summary>
-    /// Restores the active-run seeds when a saved run is loaded. The draft
-    /// fields are intentionally untouched: continuing a run must not put seeds
-    /// back into the Custom Run screen.
-    /// </summary>
-    public static void AdoptFromSave(string key, long startTime, bool isCustomGame)
-    {
-        if (!_enabled)
-        {
-            return;
-        }
-
-        if (IsMultiplayerRun())
-        {
-            OnMultiplayerRunStarted();
-            return;
-        }
-
-        if (!isCustomGame || string.IsNullOrEmpty(key) ||
-            (RunManager.Instance?.DebugOnlyGetState() is RunState live && !Supports(live)))
-        {
-            ClearActiveMemory();
-            return;
-        }
-
-        StitchActiveRunFile? file = FindMatchingActiveRun(key, startTime);
-        if (file == null)
-        {
-            RecordIssue = "";
-            ClearActiveMemory();
-            return;
-        }
-
-        // 1.0 refuses a record written by a different game/mod line instead of
-        // installing rooms it cannot vouch for. The save stays fully vanilla.
-        if (!TryValidateRecord(file, out string reason))
-        {
-            RecordIssue = reason;
-
-            // Drop any stale ownership from an earlier run so the loaded save
-            // cannot stitch with the refused record's neighbours either.
-            ClearActiveMemory();
-            Warn($"[StitchtheSpire2] active run record refused: {reason}");
-            return;
-        }
-
-        RecordIssue = "";
-
-        // Carry the verdict saved with the run: a record written after a failed
-        // self-check must stay map-only on Continue instead of becoming trusted
-        // again just because the game restarted.
-        ActRoomReplay.Restore(
-            file.ReplayTrusted,
-            file.ReplayTrusted
-                ? ""
-                : "the run-start room replay did not match the live run when this save was written");
-
-        ActiveSeeds[0] = string.IsNullOrEmpty(file.Act1) ? key : file.Act1;
-        ActiveSeeds[1] = file.Act2 ?? "";
-        ActiveSeeds[2] = file.Act3 ?? "";
-
-        _key = key;
-        _startTime = startTime;
-        _runStitches = !string.IsNullOrWhiteSpace(ActiveSeeds[1]) ||
-                       !string.IsNullOrWhiteSpace(ActiveSeeds[2]);
-        CurrentRun = RunManager.Instance?.DebugOnlyGetState();
-
-        FixedFirstAct = file.FixedFirstAct;
-        _reseededActs = file.ReplayTrusted ? file.ReseededActs ?? 0 : 0;
-        if (file.ReplayTrusted && file.ReseededActs == null && CurrentRun != null)
-        {
-            // Before 1.0.3 only the self-check verdict and inputs were saved.
-            for (int i = 1; i < ActCount && i <= CurrentRun.CurrentActIndex; i++)
-            {
-                if (TryGetActSeedText(CurrentRun, i, out _))
-                {
-                    _reseededActs |= 1 << i;
-                }
-            }
-        }
-
-        if (_runStitches)
-        {
-            PersistActiveRun();
-        }
-    }
-
-    /// <summary>
-    /// Called just after the game has written a run-history entry. The game's
-    /// history record keeps only the run seed, so copy this run's effective
-    /// per-act seeds into the mod's own history store while the active record
-    /// (or the player's memory of this run) is still available.
-    ///
-    /// A run with no per-act seed at all is not recorded: its history screen
-    /// stays vanilla instead of repeating the same run seed on every act.
-    /// </summary>
-    internal static void RecordHistorySeeds(SerializableRun run)
-    {
-        if (!_enabled || run == null || !run.IsCustomGame || run.GameMode != GameMode.Standard || run.StartTime == 0)
-        {
-            return;
-        }
-
-        string runSeed = run.SerializableRng?.Seed ?? "";
-        if (string.IsNullOrEmpty(runSeed))
-        {
-            return;
-        }
-
-        string[] seeds = new string[ActCount];
-        bool found = false;
-
-        // Normal run end: this session still owns the run, so the in-memory
-        // snapshot is authoritative. Main-menu abandon after a restart has no
-        // in-memory run; the per-profile active record still has the seeds.
-        if (_runStitches &&
-            string.Equals(_key, runSeed, StringComparison.Ordinal) &&
-            (_startTime == 0 || run.StartTime == 0 || _startTime == run.StartTime))
-        {
-            Array.Copy(ActiveSeeds, seeds, ActCount);
-            found = true;
-        }
-        else
-        {
-            StitchActiveRunFile? file = FindMatchingActiveRun(runSeed, run.StartTime);
-            if (file != null && TryValidateRecord(file, out _))
-            {
-                seeds[0] = file.Act1 ?? "";
-                seeds[1] = file.Act2 ?? "";
-                seeds[2] = file.Act3 ?? "";
-                found = true;
-            }
-        }
-
-        if (!found ||
-            (string.IsNullOrWhiteSpace(seeds[1]) && string.IsNullOrWhiteSpace(seeds[2])))
-        {
-            return;
-        }
-
-        if (string.IsNullOrWhiteSpace(seeds[0]))
-        {
-            seeds[0] = runSeed;
-        }
-
-        // An act without its own seed runs on the run seed (the mod restores the
-        // root seed for it), so record that effective seed for every act.
-        string act2 = string.IsNullOrWhiteSpace(seeds[1]) ? runSeed : seeds[1];
-        string act3 = string.IsNullOrWhiteSpace(seeds[2]) ? runSeed : seeds[2];
-
-        PersistHistorySeedsEntry(new StitchHistorySeedsEntry
-        {
-            StartTime = run.StartTime,
-            RunSeed = runSeed,
-            Act1 = seeds[0],
-            Act2 = act2,
-            Act3 = act3,
-            RecordedAt = DateTimeOffset.Now.ToString("O")
-        });
-
-        ModLog.Info($"[StitchtheSpire2] recorded run-history seeds for start time {run.StartTime}");
-    }
-
-    /// <summary>
     /// The per-act seeds of a finished run, looked up by the start time that the
     /// game uses as its run-history file name. False when this run was never
     /// stitched, so the history screen can leave vanilla runs untouched.
@@ -530,10 +384,7 @@ internal static partial class StitchState
             return false;
         }
 
-        string runSeed = entry.RunSeed ?? "";
-        seeds[0] = string.IsNullOrEmpty(entry.Act1) ? runSeed : entry.Act1;
-        seeds[1] = string.IsNullOrEmpty(entry.Act2) ? runSeed : entry.Act2;
-        seeds[2] = string.IsNullOrEmpty(entry.Act3) ? runSeed : entry.Act3;
+        seeds = entry.Seeds();
         return !string.IsNullOrEmpty(seeds[0]);
     }
 
@@ -563,7 +414,7 @@ internal static partial class StitchState
 
         if (isVictory || isAbandoned)
         {
-            TryDelete(ActiveRunPath);
+            DeleteActiveRecord();
         }
     }
 
@@ -574,9 +425,9 @@ internal static partial class StitchState
     /// </summary>
     public static void OnSavedRunAbandoned()
     {
-        RecordIssue = "";
+        SetNotice(RecordNotice.None);
         ClearActiveMemory();
-        TryDelete(ActiveRunPath);
+        DeleteActiveRecord();
     }
 
     /// <summary>
@@ -587,7 +438,7 @@ internal static partial class StitchState
     public static void OnProfileChanged(int profileId)
     {
         _profileId = Math.Max(1, profileId);
-        RecordIssue = "";
+        SetNotice(RecordNotice.None);
         ClearActiveMemory();
     }
 
@@ -600,7 +451,9 @@ internal static partial class StitchState
         _key = "";
         _startTime = 0;
         _runStitches = false;
-        _reseededActs = 0;
+        _noticeRun = null;
+        Array.Clear(_inputs);
+        Array.Clear(_results);
         CurrentRun = null;
         FixedFirstAct = false;
         ActRoomReplay.Reset();
@@ -641,15 +494,27 @@ internal static partial class StitchState
     }
 
     private static bool WasReseeded(int index) =>
-        index > 0 && index < ActCount && (_reseededActs & (1 << index)) != 0;
+        index > 0 && index < ActCount && !string.IsNullOrWhiteSpace(ActiveSeeds[index]) && Switched(_results[index]);
+
+    private static bool Switched(ActOutcome result) =>
+        result is ActOutcome.Full or ActOutcome.RelicFallback or ActOutcome.LegacyStitched;
+
+    internal static ActOutcome ResultFor(int actIndex) => _results[actIndex];
 
     // Only restore after a real switch. A map-only act retains the run RNGs.
     public static bool ShouldRestoreRunStreams(int actIndex) => WasReseeded(actIndex - 1);
 
-    internal static void RecordTransition(int actIndex, bool reseeded)
+    internal static void RecordTransition(int actIndex, bool reseeded, bool relicFallback, bool restoreFailed)
     {
-        int mask = 1 << actIndex;
-        _reseededActs = reseeded ? _reseededActs | mask : _reseededActs & ~mask;
+        _results[actIndex] = (restoreFailed, reseeded, relicFallback) switch
+        {
+            (true, _, _) => ActOutcome.RestoreFailed,
+            (_, true, true) => ActOutcome.RelicFallback,
+            (_, true, false) => ActOutcome.Full,
+            _ when !string.IsNullOrWhiteSpace(ActiveSeeds[actIndex]) =>
+                relicFallback ? ActOutcome.MapOnlyRelicFallback : ActOutcome.MapOnly,
+            _ => relicFallback ? ActOutcome.RelicFallback : ActOutcome.RunSeed
+        };
         RefreshActiveRecord();
     }
 
