@@ -24,6 +24,13 @@ internal static partial class StitchState
     // They cannot prove whether an optional relic install succeeded.
     private static bool ValidResults(StitchActiveRunFile file)
     {
+        bool currentLine = ModHealth.TryParseVersion(file.ModVersion ?? "", out int major,
+            out int minor, out int patch) && major == 1 && minor == 0;
+        if (currentLine && patch >= 5 && file.Mode == null)
+        {
+            return false;
+        }
+
         int mask = file.ReseededActs ?? 0;
         if ((mask & ~6) != 0 || (!file.ReplayTrusted && mask != 0))
         {
@@ -35,8 +42,7 @@ internal static partial class StitchState
         }
         if (file.Results == null)
         {
-            bool requiresResults = ModHealth.TryParseVersion(file.ModVersion ?? "", out int major,
-                out int minor, out int patch) && major == 1 && minor == 0 && patch >= 4;
+            bool requiresResults = currentLine && patch >= 4;
             return file.Inputs == null && !requiresResults &&
                 ((mask & 2) == 0 || !string.IsNullOrWhiteSpace(file.Act2)) &&
                 ((mask & 4) == 0 || !string.IsNullOrWhiteSpace(file.Act3));
@@ -109,21 +115,27 @@ internal static partial class StitchState
         Warn($"[StitchtheSpire2] active run record refused: {reason}");
     }
 
-    public static void AdoptFromSave(string key, long startTime, bool isCustomGame)
+    private static bool SupportsSave(SerializableRun save) =>
+        save.IsCustomGame && SupportsMode(save.GameMode) && !IsMultiplayerRun() &&
+        save.Players is not { Count: > 1 };
+
+    public static void AdoptFromSave(SerializableRun save)
     {
         var run = RunManager.Instance?.DebugOnlyGetState();
-        bool knownRun = _runStitches && _key == key && _startTime == startTime;
+        string key = save.SerializableRng?.Seed ?? "";
+        long startTime = save.StartTime;
+        bool knownRun = _runStitches && _mode == save.GameMode && _key == key && _startTime == startTime;
         ClearActiveMemory();
         SetNotice(RecordNotice.None);
-        if (!_enabled || !isCustomGame || string.IsNullOrEmpty(key) || IsMultiplayerRun() ||
-            (run != null && !Supports(run)))
+        if (!_enabled || !SupportsSave(save) || string.IsNullOrEmpty(key) ||
+            (run != null && (!Supports(run) || run.GameMode != save.GameMode)))
         {
             return;
         }
 
         ulong? playerSeed = run is { CurrentActIndex: > 0, Players.Count: 1 }
             ? run.Players[0].PlayerRng.Seed : null;
-        var file = FindMatchingActiveRun(key, startTime, out var notice);
+        var file = FindMatchingActiveRun(key, startTime, save.GameMode, out var notice);
         if (file == null)
         {
             // A regular Custom Run has no sidecar, and an unrelated record
@@ -160,6 +172,7 @@ internal static partial class StitchState
         ActiveSeeds[2] = file.Act3 ?? "";
         _inputs = file.OriginalInputs();
         _key = key;
+        _mode = save.GameMode;
         _startTime = startTime;
         _runStitches = true;
         CurrentRun = run;
@@ -179,8 +192,7 @@ internal static partial class StitchState
     // validated snapshot and cap it at the game's actual saved act.
     internal static void RecordHistorySeeds(SerializableRun run)
     {
-        if (!_enabled || run == null || !run.IsCustomGame || run.GameMode != GameMode.Standard ||
-            run.StartTime == 0 || IsMultiplayerRun() || run.Players is { Count: > 1 })
+        if (!_enabled || run == null || !SupportsSave(run) || run.StartTime == 0)
         {
             return;
         }
@@ -191,8 +203,9 @@ internal static partial class StitchState
             return;
         }
 
-        var file = _runStitches && _key == seed && (_startTime == 0 || _startTime == run.StartTime)
-            ? SnapshotActiveRun() : FindMatchingActiveRun(seed, run.StartTime, out _);
+        var file = _runStitches && _mode == run.GameMode && _key == seed &&
+            (_startTime == 0 || _startTime == run.StartTime)
+            ? SnapshotActiveRun() : FindMatchingActiveRun(seed, run.StartTime, run.GameMode, out _);
         if (file == null || !TryValidateRecord(file, out _) ||
             (string.IsNullOrWhiteSpace(file.Act2) && string.IsNullOrWhiteSpace(file.Act3)))
         {
@@ -210,6 +223,7 @@ internal static partial class StitchState
 
         PersistHistorySeedsEntry(new StitchHistorySeedsEntry
         {
+            Mode = run.GameMode,
             StartTime = run.StartTime,
             RunSeed = seed,
             Act1 = seed,

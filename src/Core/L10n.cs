@@ -123,21 +123,6 @@ internal static class L10n
             "本局的房間回放已停用：只有地圖跟隨每幕種子，事件、遭遇、首領和先古之民保持原版。" +
             "詳情見日誌。");
 
-    public static string Outcome(ActOutcome result) => result switch
-    {
-        ActOutcome.Full => Pick("Full", "完整拼接", "完整拼接"),
-        ActOutcome.MapOnly => Pick("Map only", "仅地图", "僅地圖"),
-        ActOutcome.RelicFallback => Pick("Relic fallback", "遗物降级", "遺物降級"),
-        ActOutcome.MapOnlyRelicFallback => Pick("Map + old queue", "仅地图·遗物降级", "僅地圖·遺物降級"),
-        ActOutcome.RestoreFailed => Pick("RNG error", "随机流恢复失败", "隨機流恢復失敗"),
-        ActOutcome.LegacyStitched => Pick("Rooms switched", "房间已切换", "房間已切換"),
-        ActOutcome.RunSeed => Pick("Run seed", "本局种子", "本局種子"),
-        _ => Pick("Unplayed", "未进入", "未進入")
-    };
-
-    public static string LaterMapsOnly =>
-        Pick("Later maps only", "后续仅地图", "後續僅地圖");
-
     public static string Input(string? seed) =>
         Pick("Input  ", "输入　", "輸入　") + (seed switch
         {

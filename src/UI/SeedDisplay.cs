@@ -21,11 +21,7 @@ internal static class SeedDisplay
 
         string seed = StitchState.TryGetActSeedText(run, actIndex, out string target)
             ? target : run.Rng.StringSeed;
-        string status = actIndex == 0 && !ActRoomReplay.Trusted
-            ? L10n.LaterMapsOnly
-            : L10n.Outcome(StitchState.ResultFor(actIndex));
-        string warning = notice == RecordNotice.None ? "" : " · " + L10n.RecordLabel(notice);
-        return $"{seed} · {status}{warning}";
+        return notice == RecordNotice.None ? seed : $"{seed} · {L10n.RecordLabel(notice)}";
     }
 
     public static void ShowActSeed(RunState run, int actIndex) =>

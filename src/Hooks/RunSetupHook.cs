@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using MegaCrit.Sts2.Core.Helpers;
-using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Multiplayer.Game.Lobby;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes;
@@ -98,11 +97,7 @@ internal sealed class RunSetupHook : ModHook
             return;
         }
 
-        if (!__instance.IsCustom || __instance.GameMode != GameMode.Standard || !StitchState.PanelExpanded)
-        {
-            return;
-        }
-        if (__instance.NetService.Type != NetGameType.Singleplayer)
+        if (!StitchState.PanelExpanded || !StitchState.SupportsLobby(__instance))
         {
             return;
         }
@@ -135,8 +130,7 @@ internal sealed class RunSetupHook : ModHook
         _fixedFirstActSeed = null;
         StartRunLobby lobby = __instance.Lobby;
         if (!ModHealth.Usable || !StitchState.PanelExpanded || !StitchState.HasStitchSeeds ||
-            lobby.GameMode != GameMode.Standard ||
-            lobby.NetService.Type != NetGameType.Singleplayer || __1.Count == 0)
+            !StitchState.SupportsLobby(lobby) || __1.Count == 0)
         {
             return;
         }

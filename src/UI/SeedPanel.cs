@@ -3,7 +3,6 @@ using System.Reflection;
 using Godot;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Nodes.Screens.CustomRun;
-using MegaCrit.Sts2.Core.Runs;
 using StitchtheSpire2.Core;
 
 namespace StitchtheSpire2.UI;
@@ -155,7 +154,7 @@ internal static class SeedPanel
                 return;
             }
 
-            if (__instance is NCustomRunScreen screen && screen.Lobby.GameMode != GameMode.Standard)
+            if (__instance is NCustomRunScreen screen && !StitchState.SupportsLobby(screen.Lobby))
             {
                 OnMultiplayerInitialized(__instance);
                 return;
@@ -284,9 +283,7 @@ internal static class SeedPanel
         {
             nativeSeed.TextChanged += text =>
             {
-                if (screen is NCustomRunScreen custom &&
-                    custom.Lobby?.NetService.Type == NetGameType.Singleplayer &&
-                    custom.Lobby.GameMode == GameMode.Standard)
+                if (screen is NCustomRunScreen custom && StitchState.SupportsLobby(custom.Lobby))
                 {
                     StitchState.SetDraftSeed(0, text);
                 }

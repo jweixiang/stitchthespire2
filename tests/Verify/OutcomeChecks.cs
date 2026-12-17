@@ -19,8 +19,9 @@ partial class Program
 
     static SerializableRun SaveSnapshot(RunState run, long time) => new()
     {
-        IsCustomGame = true,
-        GameMode = GameMode.Standard,
+        IsCustomGame = run.IsCustomGame,
+        GameMode = run.GameMode,
+        Ascension = run.AscensionLevel,
         StartTime = time,
         CurrentActIndex = run.CurrentActIndex,
         Acts = run.Acts.Select(a => a.ToSave()).ToList(),
@@ -44,6 +45,7 @@ partial class Program
         var state = mod.GetType("StitchtheSpire2.Core.StitchState");
         var replay = mod.GetType("StitchtheSpire2.Core.ActRoomReplay");
         var display = mod.GetType("StitchtheSpire2.UI.SeedDisplay");
+        var historySeeds = mod.GetType("StitchtheSpire2.UI.RunHistorySeeds");
         var lang = mod.GetType("StitchtheSpire2.Core.L10n");
         var transition = mod.GetType("StitchtheSpire2.Hooks.ActTransitionHook");
         var loader = mod.GetType("StitchtheSpire2.Hooks.SavedRunHook");
@@ -52,6 +54,8 @@ partial class Program
         object State(string name, params object[] args) => Call(state, name, args);
         string Notice() => AccessTools.Property(state, "Notice").GetValue(null).ToString();
         string Text(RunState run) => (string)Call(display, "Readout", run, run.CurrentActIndex);
+        string Tooltip(string seed, string[] inputs, int act) =>
+            (string)Call(historySeeds, "SeedTooltip", seed, inputs, act);
         JsonElement History() => ReadJson(history).GetProperty("entries").GetProperty(time.ToString());
         void Begin(RunState run, string second = "19", string third = "22")
         {
@@ -99,7 +103,8 @@ partial class Program
         run = GeneratedRun("1");
         Begin(run);
         Enter(run, 1);
-        Check("full readout and per-profile backup", Text(run) == "19 · 完整拼接" &&
+        Check("full switch shows only the map seed and keeps a per-profile backup",
+            Text(run) == "19" && State("ResultFor", 1).ToString() == "Full" &&
             File.ReadAllText(primary) == File.ReadAllText(backup));
         run.Rng.Shuffle.NextInt(10);
         run.Players[0].PlayerRng.Shops.NextInt(10);
@@ -110,7 +115,7 @@ partial class Program
         File.Delete(primary);
         var loaded = Load(saved);
         Check("missing primary recovers by seed and time, with a visible notice",
-            Notice() == "RecoveredMissing" && Text(loaded).Contains("已恢复") &&
+            Notice() == "RecoveredMissing" && Text(loaded) == "19 · 记录缺失·已恢复" &&
             File.Exists(primary) && loaded.Rng.Seed == run.Rng.Seed);
         Check("recovery leaves the exact saved shuffle and shop progress intact",
             loaded.Rng.Shuffle.NextInt() == shuffle && loaded.Players[0].PlayerRng.Shops.NextInt() == shops);
@@ -128,12 +133,24 @@ partial class Program
         Check("valid JSON without run data also recovers from backup",
             Notice() == "RecoveredCorrupt" && loaded.Rng.Seed == run.Rng.Seed);
         var incomplete = JsonNode.Parse(valid);
+        incomplete.AsObject().Remove("game_mode");
+        File.WriteAllText(primary, incomplete.ToJsonString());
+        loaded = Load(saved);
+        Check("a current record without game_mode requires recovery",
+            Notice() == "RecoveredCorrupt" && StringProp(ReadJson(primary), "game_mode") == "Standard");
+        incomplete["mod_version"] = "1.0.4";
+        File.WriteAllText(primary, incomplete.ToJsonString());
+        File.Delete(backup);
+        loaded = Load(saved);
+        Check("1.0.4 Standard upgrades without a backup or lost seeds",
+            Notice() == "None" && Text(loaded) == "19" && StringProp(ReadJson(primary), "game_mode") == "Standard" &&
+            StringProp(ReadJson(primary), "act3") == "22");
         incomplete.AsObject().Remove("results");
         incomplete.AsObject().Remove("inputs");
         File.WriteAllText(primary, incomplete.ToJsonString());
         loaded = Load(saved);
         Check("a partial 1.0.4 record cannot pass as a legacy record",
-            Notice() == "RecoveredCorrupt" && Text(loaded).Contains("完整拼接"));
+            Notice() == "RecoveredCorrupt" && Text(loaded) == "19 · 记录损坏·已恢复");
 
         File.Delete(primary);
         File.Delete(backup);
@@ -181,15 +198,16 @@ partial class Program
         run = GeneratedRun("1");
         Begin(run, "19", "");
         Call(replay, "SetTrustedForTest", false, "test");
+        Check("Act 1 shows just the run seed when replay is unavailable", Text(run) == "1");
         Enter(run, 1);
-        Check("map-only readout shows partial success", Text(run) == "19 · 仅地图");
+        Check("map-only switch shows just the map seed", Text(run) == "19");
         saved = SaveSnapshot(run, time);
         loaded = Load(saved);
         State("SetDraftSeed", 0, "DIFFERENT");
         State("RecordHistorySeeds", saved);
         var entry = History();
         Check("map-only and unplayed results persist separately from effective map seeds",
-            Text(loaded) == "19 · 仅地图" && entry.GetProperty("results")[1].GetString() == "MapOnly" &&
+            Text(loaded) == "19" && entry.GetProperty("results")[1].GetString() == "MapOnly" &&
             entry.GetProperty("results")[2].GetString() == "Unplayed" && StringProp(entry, "act3") == "1");
         Check("history retains blank ACT1 and ACT3 after restart and draft edits",
             entry.GetProperty("inputs").EnumerateArray().Select(e => e.GetString())
@@ -202,16 +220,23 @@ partial class Program
         fault.Patch(install, prefix: new HarmonyMethod(typeof(Program), nameof(FailRelicInstall)));
         try { Enter(run, 1); }
         finally { fault.Unpatch(install, HarmonyPatchType.All, fault.Id); }
-        Check("relic failure keeps previous bag and reports partial success",
-            Text(run) == "19 · 遗物降级" && BagSig(run.Players[0].RelicGrabBag) == before);
+        Check("relic failure keeps the previous bag and shows only the map seed",
+            Text(run) == "19" && BagSig(run.Players[0].RelicGrabBag) == before);
         saved = SaveSnapshot(run, time);
         loaded = Load(saved);
         Check("relic fallback survives a real reload and still restores the act root",
-            Text(loaded) == "19 · 遗物降级" && loaded.Rng.Seed == new RunRngSet("19").Seed);
+            Text(loaded) == "19" && State("ResultFor", 1).ToString() == "RelicFallback" &&
+            loaded.Rng.Seed == new RunRngSet("19").Seed);
+        string[] inputs = { "", "i9", "1" };
+        Check("history tooltip shows the seed and original input without the outcome",
+            Tooltip("19", inputs, 1) == "19\n输入　i9");
         Call(lang, "SetLanguageOverrideForTest", "zht");
-        Check("Traditional Chinese fallback text", Text(loaded).Contains("遺物降級"));
+        Check("Traditional Chinese shows the seed and preserves blank inputs on hover",
+            Text(loaded) == "19" && Tooltip("1", inputs, 0) == "1\n輸入　留空");
         Call(lang, "SetLanguageOverrideForTest", "eng");
-        Check("English fallback text", Text(loaded).Contains("Relic fallback"));
+        Check("English shows the seed and preserves the original spelling on hover",
+            Text(loaded) == "19" && Tooltip("19", inputs, 1) == "19\nInput  i9");
+        Check("older history without inputs shows only the seed on hover", Tooltip("19", null, 1) == "19");
         Enter(loaded, 2);
         saved = SaveSnapshot(loaded, time);
         State("OnProfileChanged", 1);
@@ -234,12 +259,14 @@ partial class Program
             StringProp(entry, "act2") == "19" && StringProp(entry, "act3") == "01");
         var legacy = JsonNode.Parse(valid);
         legacy["mod_version"] = "1.0.3";
+        legacy.AsObject().Remove("game_mode");
         legacy.AsObject().Remove("inputs");
         legacy.AsObject().Remove("results");
         File.WriteAllText(primary, legacy.ToJsonString());
         loaded = Load(saved);
         Check("1.0.3 restores its root without inventing an old relic result or ACT1 input",
-            loaded.Rng.Seed == new RunRngSet("19").Seed && Text(loaded).Contains("Rooms switched") &&
+            loaded.Rng.Seed == new RunRngSet("19").Seed && Text(loaded) == "19" &&
+            State("ResultFor", 1).ToString() == "LegacyStitched" &&
             ReadJson(primary).GetProperty("inputs")[0].ValueKind == JsonValueKind.Null);
         State("OnSavedRunAbandoned");
         Directory.CreateDirectory(primary);

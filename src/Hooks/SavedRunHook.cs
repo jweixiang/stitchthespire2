@@ -9,7 +9,7 @@ namespace StitchtheSpire2.Hooks;
 /// <summary>
 /// Continue / abandon seams.
 ///
-/// On load, restore the active-run seeds by matching the saved seed string and
+/// On load, restore the active-run seeds by matching the game mode, seed and
 /// start time. Act 2/3 content is already baked into the save, so nothing is
 /// regenerated here. The Custom Run draft fields are not touched.
 ///
@@ -49,8 +49,7 @@ internal sealed class SavedRunHook : ModHook
 
     private static void AfterSavedRunLoaded(SerializableRun __0)
     {
-        StitchState.AdoptFromSave(__0.SerializableRng.Seed ?? string.Empty, __0.StartTime,
-            __0.IsCustomGame && __0.GameMode == GameMode.Standard);
+        StitchState.AdoptFromSave(__0);
 
         // RunRngSet.FromSave recomputes the root seed from the run seed, so put it
         // back on the loaded act's seed before any encounter/event RNG is created.

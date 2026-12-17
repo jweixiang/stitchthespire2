@@ -4,7 +4,9 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Godot;
+using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
 
 namespace StitchtheSpire2.Core;
@@ -18,7 +20,11 @@ namespace StitchtheSpire2.Core;
 /// </summary>
 internal static partial class StitchState
 {
-    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        WriteIndented = true,
+        Converters = { new JsonStringEnumConverter<GameMode>() }
+    };
 
     /// <summary>Save profile number, updated when the game initializes/switches profiles.</summary>
     private static int _profileId = 1;
@@ -190,6 +196,7 @@ internal static partial class StitchState
         Schema = RecordSchema,
         ModVersion = ModHealth.ModVersion,
         GameVersion = ModHealth.GameVersion,
+        Mode = _mode,
         RunSeed = _key,
         StartTime = _startTime,
         ReplayTrusted = ActRoomReplay.Trusted,
@@ -226,12 +233,13 @@ internal static partial class StitchState
     }
 
     // A mismatched or unsupported primary is never bypassed with an older copy.
-    private static StitchActiveRunFile? FindMatchingActiveRun(string key, long startTime, out RecordNotice notice)
+    private static StitchActiveRunFile? FindMatchingActiveRun(
+        string key, long startTime, GameMode mode, out RecordNotice notice)
     {
         var file = ReadActiveRunFile(ActiveRunPath, out notice);
         if (file != null)
         {
-            if (!Matches(file, key, startTime))
+            if (!Matches(file, key, startTime, mode))
             {
                 notice = RecordNotice.Mismatch;
                 return null;
@@ -242,7 +250,7 @@ internal static partial class StitchState
         if (startTime > 0)
         {
             var backup = ReadActiveRunFile(BackupPath, out _);
-            if (backup != null && backup.StartTime == startTime && backup.RunSeed == key)
+            if (backup != null && backup.StartTime == startTime && Matches(backup, key, startTime, mode))
             {
                 notice = notice == RecordNotice.Missing
                     ? RecordNotice.RecoveredMissing : RecordNotice.RecoveredCorrupt;
@@ -252,9 +260,9 @@ internal static partial class StitchState
         return null;
     }
 
-    private static bool Matches(StitchActiveRunFile? file, string key, long startTime)
+    private static bool Matches(StitchActiveRunFile file, string key, long startTime, GameMode mode)
     {
-        if (file == null || file.RunSeed != key)
+        if (file.RunSeed != key || (file.Mode ?? GameMode.Standard) != mode)
         {
             return false;
         }
@@ -399,7 +407,7 @@ internal static partial class StitchState
             {
                 return null;
             }
-            return JsonSerializer.Deserialize<StitchHistorySeedsFile>(File.ReadAllText(path));
+            return JsonSerializer.Deserialize<StitchHistorySeedsFile>(File.ReadAllText(path), JsonOptions);
         }
         catch
         {
@@ -415,7 +423,7 @@ internal static partial class StitchState
         notice = RecordNotice.None;
         try
         {
-            var file = JsonSerializer.Deserialize<StitchActiveRunFile>(File.ReadAllText(path));
+            var file = JsonSerializer.Deserialize<StitchActiveRunFile>(File.ReadAllText(path), JsonOptions);
             // Let the version gate report incompatibility even when a future
             // format has different fields. Never restore a backup over it.
             if (file != null && !string.IsNullOrWhiteSpace(file.RunSeed) && !TryValidateRecord(file, out _))

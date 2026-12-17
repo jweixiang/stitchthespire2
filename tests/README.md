@@ -2,7 +2,7 @@
 
 ## Verify — the release gate
 
-`tests/Verify` runs 268 checks outside the game. It loads the built
+`tests/Verify` runs 293 checks outside the game. It loads the built
 `StitchtheSpire2.dll` alongside the game assemblies and calls the mod's
 own `ModEntry.InstallHooks`. The suite compares room replay, relic queues
 and shop stock with fresh runs. It also checks how the mod manages seed
@@ -13,7 +13,13 @@ For seeds 2–101, the verifier compares both later acts with rooms generated
 by the game. It tests 1 → 19 → 22 at A10, profiles with few unlocks, a fixed
 first region, reward odds, replay failures and a failure partway through
 room installation. It also checks Continue with a blank third act and
-verifies that only Standard mode allows stitching.
+verifies that Blitz and Daily ignore the draft.
+
+`DreadChecks.cs` compares a Custom Dread run at A10 with fresh runs for
+seeds 19 and 22. It calls the game's Dread callbacks on act entry and
+reload, suppressing only the log calls that need Godot. It checks maps,
+Dominions, both final bosses, relic order, save recovery and Run History.
+It also checks that Standard and Dread reject each other's records.
 
 `OutcomeChecks.cs` uses Deadly Events with 1 → 48 and tests save recovery
 with 1 → 19 → 22 through the game's serialization methods. It checks the

@@ -103,7 +103,7 @@ ModEntry.Initialize()
 | `ProfileHook` | `SaveManager.InitProfileId` | postfix | yes | mods load before the profile exists; this is the first reliable profile read |
 | `ProfileHook` | `SaveManager.SwitchProfileId` | prefix | yes | the old profile's in-memory run must stop stitching before the switch completes |
 | `CustomRunScreenHook` | `NCustomRunScreen._Ready` | postfix | yes | attach the box, or the disabled banner, to the screen |
-| `CustomRunScreenHook` | `NCustomRunScreen.GameModeChanged` | postfix | yes | show per-act inputs only in singleplayer Standard mode |
+| `CustomRunScreenHook` | `NCustomRunScreen.GameModeChanged` | postfix | yes | restore the panel preference for Standard and Dread in singleplayer Custom Mode |
 | `CustomRunScreenHook` | `NCustomRunScreen.InitializeSingleplayer` | postfix | yes | apply the remembered mode and seed rows |
 | `CustomRunScreenHook` | `NCustomRunScreen.InitializeMultiplayerAsHost/Client` | postfix | no | force the vanilla single-seed layout in multiplayer |
 | `CustomRunScreenHook` | `NCustomRunScreen.UpdateGameModeDropdownOptionsAndVisibility` | postfix | no | keep focus/tab wiring correct after the game rebuilds its layout |
@@ -156,6 +156,12 @@ If a future version lets us remove patches, try the changes in this order.
    run, because it changes which map object the rest of the game sees.
 
 ## Seed and run state
+
+`StitchState.SupportsLobby` limits the panel and ACT1 override to
+singleplayer Custom lobbies in Standard or Dread. Both modes use
+`StandardActMap`. The transition prefix installs the target rooms before
+`DreadRunModel.BeforeActEntered` reads `ActModel.DominionBossEncounter`.
+On Continue, the game applies the Dominion from the saved bosses.
 
 `StitchState` keeps the seeds you're editing separate from those in use.
 
@@ -216,8 +222,8 @@ game version once.
 
 Two fields are required. The mod uses `RunRngSet.<Seed>k__BackingField` to
 switch the root seed and `ActModel._sharedAncientSubset` to roll back room
-changes. Without `RunManager._startTime`, Continue can match the primary by
-seed text alone. Automatic backup recovery requires a known start time.
+changes. Without `RunManager._startTime`, Continue matches the primary by
+mode and seed. Automatic backup recovery requires a known start time.
 
 During play, `ModHealth` raises `Changed` when the state becomes `Degraded`
 or `Disabled`. The Custom Mode panel listens for that event. If a root seed
@@ -242,6 +248,12 @@ An unplayed act is explicitly marked. Older history entries still show
 just their seed. Upgraded active records cannot recover the first field's
 original spelling or the success of earlier relic queue switches.
 
+Version 1.0.5 stores `game_mode` in the active record, backup and history
+entries. Earlier records without that field count as Standard. A 1.0.5
+active record missing the field triggers the usual recovery check.
+The history UI checks the mode and run seed against the game's entry
+before adding labels.
+
 `StitchState.Resume` discards outcomes beyond the saved act in case a
 transition reached disk before the game saved. For 1.0.3 it reads the mask.
 For earlier versions it uses the replay verdict and configured seeds.
@@ -250,7 +262,7 @@ seed text before applying the root. The saved streams remain untouched.
 
 For runs with a positive start time, each update also writes a second
 atomic copy at `active_runN.backup.json`. A missing or unreadable primary
-permits recovery only for the same profile, seed and exact nonzero start
+permits recovery only for the same profile, mode, seed and exact nonzero start
 time. A mismatched or incompatible primary stops recovery. Missing files
 alone are normal for an unstitched run in Custom Mode. An active session or a
 different player RNG seed can reveal a lost record when both copies are

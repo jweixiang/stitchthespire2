@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Text.Json.Serialization;
+using MegaCrit.Sts2.Core.Runs;
 
 namespace StitchtheSpire2.Core;
 
@@ -71,6 +72,10 @@ internal sealed class StitchActiveRunFile
     [JsonPropertyName("game_version")]
     public string GameVersion { get; set; } = "";
 
+    // Records before 1.0.5 can only be adopted by Standard runs.
+    [JsonPropertyName("game_mode")]
+    public GameMode? Mode { get; set; }
+
     /// <summary>
     /// False when the run-start room replay self-check failed before this record
     /// was written. Continue then keeps Act 2/3 map-only instead of trusting a
@@ -139,6 +144,14 @@ internal sealed class StitchHistorySeedsFile
 
 internal sealed class StitchHistorySeedsEntry
 {
+    [JsonPropertyName("game_mode")]
+    public GameMode Mode { get; set; } = GameMode.Standard;
+
+    internal bool Matches(RunHistory history) =>
+        history.IsCustomGame && history.Players is not { Count: > 1 } &&
+        StitchState.SupportsMode(history.GameMode) && history.GameMode == Mode &&
+        history.Seed == RunSeed && history.StartTime == StartTime;
+
     internal string[] Seeds() => new[]
     {
         string.IsNullOrEmpty(Act1) ? RunSeed : Act1,

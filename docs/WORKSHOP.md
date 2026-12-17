@@ -6,7 +6,7 @@ Stitch the Spire 2 — per-act seeds
 
 ## Short description (one line)
 
-Choose each act's map, events, encounters, boss and Ancient by seed in singleplayer Custom Mode (Standard).
+Choose a seed for each act in singleplayer Custom Mode. Supports Standard and Dread.
 
 ## Long description (English)
 
@@ -19,7 +19,7 @@ Stitch the Spire 2 lets you take your favorite acts from different seeds and sti
 
 [h2]How to use[/h2]
 
-Go to [b]Singleplayer → Custom → Standard[/b] and click the arrow above the seed field.
+Go to [b]Singleplayer → Custom[/b], select [b]Standard[/b] or [b]Dread[/b] and click the arrow above the seed field.
 
 [list]
 [*] Enter your starting seed in [b]ACT1[/b], or leave it blank to let the game pick one at random.
@@ -39,7 +39,7 @@ Once the run ends, you can look up each act's seed in Run History.
 [h2]A few things to keep in mind[/h2]
 
 [list]
-[*] The mod only works under Singleplayer → Custom → Standard. Regular runs, Daily, Blitz, Dread and multiplayer are unaffected.
+[*] Only singleplayer Custom Runs in Standard or Dread use per-act seeds. Blitz, Daily, multiplayer and runs started outside Custom are unaffected.
 [*] If you and a friend have different unlocks, the same seed can give you different rooms.
 [*] Relics you've already collected or seen can affect what turns up in shops and rewards. Don't expect everything to match a fresh run with the same seed.
 [/list]
@@ -62,7 +62,7 @@ Once the run ends, you can look up each act's seed in Run History.
 
 [h2]怎么用？[/h2]
 
-进入 [b]单人模式 → 自定模式 → 标准模式[/b]，点击种子输入框上方的小箭头。
+进入 [b]单人模式 → 自定模式[/b]，选择[b]标准模式[/b]或[b]恐惧模式[/b]，点击种子输入框上方的小箭头。
 
 [list]
 [*] 在[b]第1幕[/b]一栏填入开局种子，留空就由游戏随机生成。
@@ -84,7 +84,7 @@ Once the run ends, you can look up each act's seed in Run History.
 [h2]几点说明[/h2]
 
 [list]
-[*] 仅支持单人模式 → 自定模式 → 标准模式。普通对局、每日挑战、极速、恐惧和多人模式都不受影响。
+[*] 只有单人自定模式里的标准模式和恐惧模式支持分幕种子。极速模式、每日挑战、多人联机和从其他入口开始的对局都不受影响。
 [*] 如果你和朋友的存档解锁进度不同，即使用了同一个种子，也可能遇到不同的房间。
 [*] 之前拿过或见过的遗物会影响后续商店和遗物奖励，所以拼出来的结果可能和直接用这个种子开局有些出入。
 [/list]
@@ -94,17 +94,15 @@ Once the run ends, you can look up each act's seed in Run History.
 [url=https://github.com/jweixiang/stitchthespire2]项目源码[/url]  |  [url=https://github.com/jweixiang/stitchthespire2/releases]更新日志[/url]  |  [url=https://github.com/jweixiang/stitchthespire2/issues]问题反馈[/url]
 ```
 
-## Workshop change notes (1.0.4)
+## Workshop change notes (1.0.5)
 
-- Relics removed by modifiers stay out of the pool when you change acts.
-- Continue can recover a missing or damaged seed record from a matching backup. The top-right readout shows recovery and save warnings.
-- The seed readout and Run History show whether the switch was full, only the map changed or the previous relic queue stayed in place. Hover over a seed in Run History to see your original input.
-- Updated the instructions to match the terms used in the game and clarified what happens when you leave a seed field blank.
+- Dread now supports per-act seeds under Singleplayer → Custom. The game applies the Dominion for the new boss when you enter the act.
+- Continue and Run History check the game mode. Older records still work in Standard.
+- Removed the result labels from the top-right readout and Run History. Save warnings and original inputs on hover are still available.
 
-- 切换到下一阶段时，特效移除的遗物不会再回到遗物池。
-- 分幕记录丢失或损坏时，继续游戏会尝试从匹配的备份恢复。右上角会提示恢复结果或写入失败。
-- 右上角和历史记录会标明“完整拼接”“仅地图”或“遗物降级”。把鼠标悬停在历史记录中的种子上，可以查看原始输入。
-- 按照游戏内的用语调整了使用说明，并写明了各输入框留空时会使用哪个种子。
+- 在“单人模式 → 自定模式”中选择恐惧模式，即可按幕设置种子。进入下一幕时，游戏会按新 Boss 应用对应效果。
+- 继续游戏和查看历史记录时，模组会核对游戏模式。旧版记录仍可在标准模式下使用。
+- 去掉了对局右上角和历史记录中的拼接结果提示。存档异常仍会提醒，悬停在历史种子上仍能查看原始输入。
 
 ## Tags / metadata
 

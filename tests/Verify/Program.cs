@@ -63,12 +63,13 @@ partial class Program
         return rs;
     }
 
-    static SerializableRun FakeSaveRun(string seed, long startTime, bool isCustom = true)
+    static SerializableRun FakeSaveRun(string seed, long startTime, bool isCustom = true,
+        GameMode mode = GameMode.Standard)
     {
         return new SerializableRun
         {
             IsCustomGame = isCustom,
-            GameMode = GameMode.Standard,
+            GameMode = mode,
             StartTime = startTime,
             SerializableRng = new SerializableRunRngSet { Seed = seed }
         };
@@ -445,13 +446,13 @@ partial class Program
     // GetRandomList's multiplayer flag skips the engine's discovery lookup.
     // This is the all-discovered selection path. Rooms still use one player.
     static RunState GeneratedRun(string seed, int ascension = 0, ActModel first = null, UnlockState unlocks = null,
-        ModifierModel modifier = null)
+        ModifierModel modifier = null, GameMode mode = GameMode.Standard)
     {
         var rng = new MegaCrit.Sts2.Core.Random.Rng(StringHelper.GetDeterministicHashCode(seed), "act_selection");
         unlocks ??= UnlockState.all;
         var acts = ActModel.GetRandomList(rng, unlocks, true).ToList();
         if (first != null) acts[0] = first;
-        var run = RunState.CreateForTest(seed: seed, acts: acts, isCustomGame: true, ascensionLevel: ascension,
+        var run = RunState.CreateForTest(seed: seed, acts: acts, gameMode: mode, isCustomGame: true, ascensionLevel: ascension,
             modifiers: modifier == null ? null : new[] { modifier });
         // Creating a fresh low-progress inventory needs Godot's SaveManager.
         // Apply the unlock filter to the test player before bags and rooms roll.
@@ -463,7 +464,7 @@ partial class Program
         player.PopulateRelicGrabBagIfNecessary(run.Rng.UpFront);
         SetField(RunManager.Instance, "<State>k__BackingField", run);
         SetField(RunManager.Instance, "<AscensionManager>k__BackingField",
-            new AscensionManager(GameMode.Standard, ascension));
+            new AscensionManager(mode, ascension));
         modifier?.OnRunCreated(run);
         RunManager.Instance.GenerateRooms();
         return run;
@@ -497,7 +498,7 @@ partial class Program
         {
             SetField(run, "_currentActIndex", 1);
             State("OnProfileChanged", 1);
-            State("AdoptFromSave", run.Rng.StringSeed, 0L, true);
+            State("AdoptFromSave", FakeSaveRun(run.Rng.StringSeed, 0L));
             State("ApplyRootSeedForCurrentRun");
         }
         string Sig(RunState run, int i) => RoomSig(run.Acts[i].GetRoomsDebug());
@@ -558,7 +559,7 @@ partial class Program
         run = GeneratedRun("1");
         Begin(run, fixedFirst: true);
         State("OnProfileChanged", 1);
-        State("AdoptFromSave", "1", 0L, true);
+        State("AdoptFromSave", FakeSaveRun("1", 0L));
         Enter(1);
         Check("explicit region matching the natural roll survives Continue",
             Sig(run, 1) == Sig(forced, 1) && Sig(forced, 1) != Sig(nineteen, 1));
@@ -645,13 +646,13 @@ partial class Program
         Check("legacy 1.0.2 map-only record does not rewind a blank act",
             run.Rng.Shuffle.ToSerializable().counter == 1 && (bool)State("TryGetActSeedText", run, 1, null));
 
-        foreach (var mode in new[] { GameMode.Blitz, GameMode.Dread, GameMode.Daily })
+        foreach (var mode in new[] { GameMode.Blitz, GameMode.Daily, GameMode.None })
         {
             var other = RunState.CreateForTest(seed: "1", gameMode: mode, isCustomGame: true);
             SetField(RunManager.Instance, "<State>k__BackingField", other);
             var before = File.ReadAllText(record);
             Check($"{mode} custom run ignores per-act inputs", !(bool)State("BeginRun", other));
-            State("AdoptFromSave", "1", 0L, true);
+            State("AdoptFromSave", FakeSaveRun("1", 0L, mode: mode));
             Check($"{mode} rejects a matching Standard record",
                 !(bool)State("TryGetActSeedText", other, 1, null) && File.ReadAllText(record) == before);
         }
@@ -717,6 +718,7 @@ partial class Program
             BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
         var adopt = stitchType.GetMethod("AdoptFromSave",
             BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        void AdoptStandard(string seed) => adopt.Invoke(null, new object[] { FakeSaveRun(seed, 0L) });
         var onEnded = stitchType.GetMethod("OnRunEnded",
             BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
         var onMultiplayerStarted = stitchType.GetMethod("OnMultiplayerRunStarted",
@@ -741,6 +743,7 @@ partial class Program
 
         TransitionChecks(mod, active1Path);
         OutcomeChecks(mod, dataDir);
+        DreadChecks(mod, dataDir);
 
         // SeedHash must produce the same base value RunRngSet does, including
         // the legacy "old..." seed format used by migrated saves.
@@ -829,7 +832,7 @@ partial class Program
             schemaElement.GetInt32() == 1,
             runFile.TryGetProperty("schema", out JsonElement schemaProbe) ? schemaProbe.ToString() : "<missing>");
         Check("run record carries the mod version",
-            StringProp(runFile, "mod_version") == "1.0.4", StringProp(runFile, "mod_version"));
+            StringProp(runFile, "mod_version") == "1.0.5", StringProp(runFile, "mod_version"));
         Check("run record carries a game version field",
             runFile.TryGetProperty("game_version", out _));
 
@@ -919,11 +922,11 @@ partial class Program
             act2 = s2,
             act3 = ""
         }));
-        adopt.Invoke(null, new object[] { s1, 0L, true });
+        AdoptStandard(s1);
         Check("continuing in stitched act 2 marks streams for restore in blank act 3",
             (bool)shouldRestore.Invoke(null, new object[] { 2 }));
         SetField(act2Continue, "_currentActIndex", 0);
-        adopt.Invoke(null, new object[] { s1, 0L, true });
+        AdoptStandard(s1);
         Check("continuing in act 1 does not mark streams for restore",
             !(bool)shouldRestore.Invoke(null, new object[] { 1 }));
         SetField(RunManager.Instance, "<State>k__BackingField", null);
@@ -955,7 +958,7 @@ partial class Program
         setDraft.Invoke(null, new object[] { 1, s2 });
         setDraft.Invoke(null, new object[] { 2, "DRAFTACT3" });
         Array.Clear((string[])activeField.GetValue(null), 0, 3);
-        adopt.Invoke(null, new object[] { s1, 0L, true });
+        AdoptStandard(s1);
         object[] loadedAct3 = { custom, 2, null };
         Check("save load restores act 3",
             (bool)tryText.Invoke(null, loadedAct3) && (string)loadedAct3[2] == s3,
@@ -967,7 +970,7 @@ partial class Program
         // Loading save 2 must restore profile 2's record instead.
         profileOverride.SetValue(null, 2);
         Array.Clear((string[])activeField.GetValue(null), 0, 3);
-        adopt.Invoke(null, new object[] { p2seed, 0L, true });
+        AdoptStandard(p2seed);
         object[] loadedP2 = { profile2Run, 2, null };
         Check("profile 2 save load restores its own act 3",
             (bool)tryText.Invoke(null, loadedP2) && (string)loadedP2[2] == p2act3,
@@ -988,7 +991,7 @@ partial class Program
             act3 = s3
         }));
         Array.Clear((string[])activeField.GetValue(null), 0, 3);
-        adopt.Invoke(null, new object[] { s1, 0L, true });
+        AdoptStandard(s1);
         Check("a global active_run.json is ignored",
             !(bool)tryText.Invoke(null, new object[] { custom, 2, null }));
         Check("a global record is not copied to a profile file", !File.Exists(active1Path));
@@ -1035,8 +1038,8 @@ partial class Program
         var modVersionField = modHealthType.GetField("ModVersion",
             BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
 
-        Check("assembly reports mod version 1.0.4",
-            (string)modVersionField.GetValue(null) == "1.0.4");
+        Check("assembly reports mod version 1.0.5",
+            (string)modVersionField.GetValue(null) == "1.0.5");
 
         gameVersionProp.SetValue(null, "0.115.0");
 
@@ -1072,38 +1075,38 @@ partial class Program
 
         // A record without a schema is not 1.0.0's format: refuse it.
         WriteRunRecord(0, "1.0.0", "0.115.0");
-        adopt.Invoke(null, new object[] { schemaRunSeed, 0L, true });
+        AdoptStandard(schemaRunSeed);
         Check("a record without a schema is refused",
             !(bool)tryText.Invoke(null, new object[] { schemaRun, 2, null }));
         Check("a schema-less record is reported to the panel",
             ((string)recordIssueProp.GetValue(null)).Length > 0);
 
         WriteRunRecord(99, "1.0.0", "0.115.0");
-        adopt.Invoke(null, new object[] { schemaRunSeed, 0L, true });
+        AdoptStandard(schemaRunSeed);
         Check("a record from a newer schema is refused",
             !(bool)tryText.Invoke(null, new object[] { schemaRun, 2, null }));
         Check("a refused record is reported to the panel",
             ((string)recordIssueProp.GetValue(null)).Length > 0);
 
         WriteRunRecord(recordSchema, "2.0.0", "0.115.0");
-        adopt.Invoke(null, new object[] { schemaRunSeed, 0L, true });
+        AdoptStandard(schemaRunSeed);
         Check("a record from a different mod major/minor is refused",
             !(bool)tryText.Invoke(null, new object[] { schemaRun, 2, null }));
 
         WriteRunRecord(recordSchema, "1.0.0", "0.116.0");
-        adopt.Invoke(null, new object[] { schemaRunSeed, 0L, true });
+        AdoptStandard(schemaRunSeed);
         Check("a record from a newer supported game build is accepted",
             (bool)tryText.Invoke(null, new object[] { schemaRun, 2, null }));
 
         WriteRunRecord(recordSchema, "1.0.0", "0.114.9");
-        adopt.Invoke(null, new object[] { schemaRunSeed, 0L, true });
+        AdoptStandard(schemaRunSeed);
         Check("a record from a game older than the minimum is refused",
             !(bool)tryText.Invoke(null, new object[] { schemaRun, 2, null }));
         Check("an unsupported-game record is reported to the panel",
             ((string)recordIssueProp.GetValue(null)).Length > 0);
 
         WriteRunRecord(recordSchema, "1.0.0", "0.115.0");
-        adopt.Invoke(null, new object[] { schemaRunSeed, 0L, true });
+        AdoptStandard(schemaRunSeed);
         Check("a matching schema/version record is accepted",
             (bool)tryText.Invoke(null, new object[] { schemaRun, 2, null }));
         Check("accepting the record clears the visible issue",
@@ -1112,10 +1115,10 @@ partial class Program
         // Loading a vanilla custom save with no matching active_run file must
         // drop any prior in-memory ownership and refused-record issue.
         WriteRunRecord(99, "1.0.0", "0.115.0");
-        adopt.Invoke(null, new object[] { schemaRunSeed, 0L, true });
+        AdoptStandard(schemaRunSeed);
         Check("refused record sets RecordIssue before loading vanilla save",
             ((string)recordIssueProp.GetValue(null)).Length > 0);
-        adopt.Invoke(null, new object[] { "UNMATCHED001", 0L, true });
+        AdoptStandard("UNMATCHED001");
         Check("loading an unmatched save clears RecordIssue",
             ((string)recordIssueProp.GetValue(null)).Length == 0);
         Check("loading an unmatched save clears prior active seeds",
@@ -1160,14 +1163,14 @@ partial class Program
 
         setTrusted.Invoke(null, new object[] { false, "unit-test" });
         WriteRunRecord(recordSchema, "1.0.0", "0.115.0");
-        adopt.Invoke(null, new object[] { schemaRunSeed, 0L, true });
+        AdoptStandard(schemaRunSeed);
         Check("adopting a valid save resets replay trust", (bool)trustedProp.GetValue(null));
 
         // A record written after a failed self-check must keep that verdict:
         // Continue stays map-only instead of trusting a replay already proved wrong.
         setTrusted.Invoke(null, new object[] { true, "" });
         WriteRunRecord(recordSchema, "1.0.0", "0.115.0", replayTrusted: false);
-        adopt.Invoke(null, new object[] { schemaRunSeed, 0L, true });
+        AdoptStandard(schemaRunSeed);
         Check("a record saved after a failed self-check stays untrusted",
             !(bool)trustedProp.GetValue(null));
         Check("an untrusted record still arms the run for map-only stitching",
@@ -1175,7 +1178,7 @@ partial class Program
         setTrusted.Invoke(null, new object[] { true, "" });
 
         WriteRunRecord(99, "1.0.0", "0.115.0");
-        adopt.Invoke(null, new object[] { schemaRunSeed, 0L, true });
+        AdoptStandard(schemaRunSeed);
         Check("refused record populates RecordIssue before abandon",
             ((string)recordIssueProp.GetValue(null)).Length > 0);
         setTrusted.Invoke(null, new object[] { false, "unit-test" });
@@ -1700,8 +1703,8 @@ partial class Program
         healthReset.Invoke(null, null);
 
         // ---- 12. The release manifest matches the code ----
-        Check("assembly version is 1.0.4.0",
-            mod.GetName().Version?.ToString() == "1.0.4.0",
+        Check("assembly version is 1.0.5.0",
+            mod.GetName().Version?.ToString() == "1.0.5.0",
             mod.GetName().Version?.ToString() ?? "<null>");
         Check("assembly-derived mod version matches the assembly version",
             (string)modVersionField.GetValue(null) == mod.GetName().Version?.ToString(3),

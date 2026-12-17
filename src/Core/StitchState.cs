@@ -2,6 +2,7 @@ using System;
 using System.Reflection;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
+using MegaCrit.Sts2.Core.Multiplayer.Game.Lobby;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Runs;
 
@@ -43,6 +44,7 @@ internal static partial class StitchState
     public static bool PanelExpanded { get; private set; } = true;
 
     private static string _key = "";
+    private static GameMode _mode;
     private static long _startTime;
     private static bool _runStitches;
 
@@ -52,8 +54,13 @@ internal static partial class StitchState
     private static string?[] _inputs = new string?[ActCount];
     internal static bool FixedFirstAct { get; private set; }
 
+    internal static bool SupportsMode(GameMode mode) => mode is GameMode.Standard or GameMode.Dread;
+
+    internal static bool SupportsLobby(StartRunLobby? lobby) =>
+        lobby is { IsCustom: true, NetService.Type: NetGameType.Singleplayer } && SupportsMode(lobby.GameMode);
+
     internal static bool Supports(RunState run) =>
-        run.IsCustomGame && run.GameMode == GameMode.Standard && !IsMultiplayerRun();
+        run.IsCustomGame && SupportsMode(run.GameMode) && !IsMultiplayerRun() && run.Players is not { Count: > 1 };
 
     private static bool _shuttingDown;
 
@@ -322,6 +329,7 @@ internal static partial class StitchState
 
         CurrentRun = run;
         _key = run.Rng.StringSeed;
+        _mode = run.GameMode;
         _startTime = ReadStartTime();
 
         // The ACT1 field is the run seed. If the two ever disagree, the box is
@@ -449,6 +457,7 @@ internal static partial class StitchState
             ActiveSeeds[i] = "";
         }
         _key = "";
+        _mode = GameMode.None;
         _startTime = 0;
         _runStitches = false;
         _noticeRun = null;
@@ -542,7 +551,7 @@ internal static partial class StitchState
 
     private static bool IsOwnedBy(RunState run)
     {
-        if (!Supports(run))
+        if (!Supports(run) || run.GameMode != _mode)
         {
             return false;
         }
@@ -551,7 +560,7 @@ internal static partial class StitchState
             return true;
         }
         // A missing start-time field leaves both sides at 0 and this falls back to
-        // the seed text alone. Narrowing that out broke saves and records that
+        // the mode and seed. Narrowing that out broke saves and records that
         // legitimately carry no timestamp, so the leniency stays on purpose.
         if (!string.IsNullOrEmpty(_key) && _key == run.Rng.StringSeed && _startTime == ReadStartTime())
         {

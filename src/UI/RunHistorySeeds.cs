@@ -41,7 +41,8 @@ internal static class RunHistorySeeds
             if (mapPointHistory == null ||
                 history == null ||
                 history.StartTime == 0 ||
-                !StitchState.TryReadHistorySeedsEntry(history.StartTime, out var record))
+                !StitchState.TryReadHistorySeedsEntry(history.StartTime, out var record) ||
+                !record.Matches(history))
             {
                 return;
             }
@@ -65,7 +66,8 @@ internal static class RunHistorySeeds
                     break;
                 }
 
-                AddSeedLabel(entry, seeds[act], record, act);
+                string seed = seeds[act];
+                AddSeedLabel(entry, seed, SeedTooltip(seed, record.Inputs, act));
                 act++;
             }
         }
@@ -75,7 +77,10 @@ internal static class RunHistorySeeds
         }
     }
 
-    private static void AddSeedLabel(NActHistoryEntry entry, string seed, StitchHistorySeedsEntry record, int act)
+    private static string SeedTooltip(string seed, string?[]? inputs, int act) =>
+        inputs is { Length: StitchState.ActCount } ? $"{seed}\n{L10n.Input(inputs[act])}" : seed;
+
+    private static void AddSeedLabel(NActHistoryEntry entry, string seed, string tooltip)
     {
         if (string.IsNullOrEmpty(seed) ||
             entry.GetNodeOrNull<Label>(LabelName) != null)
@@ -83,23 +88,11 @@ internal static class RunHistorySeeds
             return;
         }
 
-        string text = seed;
-        string tooltip = seed;
-        if (record.Results is { Length: StitchState.ActCount } results)
-        {
-            text += "\n" + L10n.Outcome(results[act]);
-            tooltip = text;
-            if (record.Inputs is { Length: StitchState.ActCount } inputs)
-            {
-                tooltip += "\n" + L10n.Input(inputs[act]);
-            }
-        }
-
         Label? title = entry.GetNodeOrNull<Label>(TitlePath);
         var label = new Label
         {
             Name = LabelName,
-            Text = text,
+            Text = seed,
             TooltipText = tooltip,
             TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
             CustomMinimumSize = new Vector2(LabelWidth, 0),

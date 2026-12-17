@@ -2,21 +2,18 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-Choose a seed for each act of Slay the Spire 2. The mod works in
-**Singleplayer → Custom → Standard**. Offline tests
-used the game assemblies from v0.115.0.
+Choose a seed for each act of Slay the Spire 2. Under **Singleplayer → Custom**,
+select **Standard** or **Dread**. Offline tests used the game assemblies from v0.115.0.
 
-**v1.0.4** keeps relics removed by modifiers out of the pool when you
-change acts. You can see which parts of each act switched seeds, both
-during play and in Run History. Continue can recover a missing or damaged
-record from a matching backup. See the [upgrade notes](docs/RELEASE-1.0.4.md).
+**v1.0.5** adds Dread support. Each act's boss determines its Dominion
+under the game's usual rules. The readout and Run History now show the seed
+without a result label. See the [upgrade notes](docs/RELEASE-1.0.5.md).
 
 **To install manually**, close the game, extract the ZIP into the game's
 mods folder, then launch the game and enable the mod. If you're upgrading,
 keep your saves and mod data.
 
-**To set the seeds**, choose **Singleplayer → Custom → Standard** and
-click the arrow above the seed field.
+**To set the seeds**, click the arrow above the seed field.
 
 | Panel | What happens when you start |
 |---|---|
@@ -38,13 +35,12 @@ ACT3. Collapsing the panel keeps your entries for this session. When you
 relaunch the game, the panel remembers whether you left it open or closed,
 and the fields start empty.
 
-The panel appears only under **Singleplayer → Custom → Standard**.
-The main menu and Character Select stay unchanged. Multiplayer lobbies
-keep the original seed field. The mod checks `RunState.IsCustomGame` and
-`GameMode.Standard` before stitching. Normal runs, Daily, Blitz, Dread,
-multiplayer and unmodded runs are unaffected.
+Switching between Standard and Dread in Custom Mode keeps your entries.
+Blitz and multiplayer lobbies keep the original seed field. The panel
+doesn't appear on the main menu or Character Select. Daily challenges and
+runs started outside Custom Mode, including regular Dread runs, are unaffected.
 
-[Read the status labels](#run-history) · [Back up a save](#seed-files) · [Troubleshoot stitching](#where-to-look-first-if-it-does-not-stitch)
+[Find each act's seed](#run-history) · [Back up a save](#seed-files) · [Troubleshoot stitching](#where-to-look-first-if-it-does-not-stitch)
 
 ## How it works
 
@@ -126,7 +122,7 @@ at startup.
   is missing, has a type other than `ulong` or can't be written. This
   prevents maps and rooms from switching while events, monster groups
   and AI still use the run seed. If the optional `RunManager._startTime`
-  field is missing, Continue may have only the seed text to match a record.
+  field is missing, Continue matches the primary record by mode and seed.
 * **Game version.** Offline tests used **v0.115.0**. Newer builds trigger
   a warning and still go through the hook and field checks. Older builds
   disable the mod and display the banner.
@@ -164,9 +160,9 @@ leaves profile 1's records alone.
 | File | Kept for | Contents |
 |---|---|---|
 | `run_seeds.json` | One session | A copy of the three fields, updated after every edit. |
-| `active_run<N>.json` | One run per profile | Versions, run seed, start time, starting region choice, replay check, original inputs and per-act results. |
+| `active_run<N>.json` | One run per profile | Versions, game mode, run seed, start time, starting region choice, replay check, original inputs and per-act results. |
 | `active_run<N>.backup.json` | One run per profile | A second copy when the start time is known. Winning or abandoning the run removes both copies. |
-| `history_seeds<N>.json` | Latest 300 entries per profile | Seeds and results for finished runs, indexed by start time. |
+| `history_seeds<N>.json` | Latest 300 entries per profile | Game mode, map seeds, original inputs and per-act results for finished runs, indexed by start time. |
 | `settings.json` | Across sessions | Whether the panel was open or closed. |
 
 Closing the window, pressing Alt+F4 or choosing Quit from the main menu
@@ -174,14 +170,15 @@ clears `run_seeds.json`. After a crash, the next launch clears the file
 before filling in any fields. Clearing the fields leaves the active run intact.
 
 **When moving a save, copy both the active record and its backup.**
-Continue checks the versions, run seed and start time. In Acts 2 and 3
+Continue checks the versions, game mode, run seed and start time. Records
+from earlier releases without a mode count as Standard. In Acts 2 and 3
 it also checks the player's RNG seed. The mod tries the backup only if
 the primary record is missing or damaged. A primary record for another
 run or an incompatible version stops stitching.
 
 ## Semantics
 
-With the same profile, unlocks and starting region rules, a full switch
+With the same mode, ascension, profile, unlocks and starting region rules, a full switch
 reproduces the content the game generates for that act using the target seed.
 
 * **Map.** The standard map matches the same act in a fresh run.
@@ -217,22 +214,15 @@ without fixed 520/529 offsets.
 
 ## Run History
 
-During a run, the top-right readout shows the current map seed and the
-result of the switch. After the run, you can see each act's result in
-Run History. Hover over the seed to the left of an act to see exactly
-what you typed, including capitalization, characters the game converted
-and fields you left blank.
+The top-right readout shows the current map seed. In Run History, each
+act's map seed appears on one line to the left of its name. Hover over it
+to see what you typed, including capitalization, characters the game
+converted and fields you left blank. For example, if you entered `i9`,
+the label shows `19` and the tooltip includes `i9`.
 
-| Label | Meaning |
-|---|---|
-| Run seed | Act 1 or an act you left blank uses the opening seed. |
-| Full | Rooms, RNG streams and relic order all switched to the map seed. |
-| Map only | Only the map uses the seed you entered for this act. |
-| Relic fallback | Shops and rewards kept the previous queue. If only the map switched, the label shows both results. |
-| Rooms switched | An older record confirms a seed switch but doesn't say whether the relic order changed. |
-
-**Full** describes the changes the mod made. Other mods can still alter the
-map afterwards. The history file marks acts you never reached as unplayed.
+The mod saves each act's result in `history_seeds<N>.json` and marks
+acts you never reached as `Unplayed`. Other mods can still change the map
+after the switch.
 
 The mod looks up each run by profile and the start time in the game's
 history filename. Older seed-only records keep their original labels.
@@ -253,7 +243,7 @@ You can also use the helper scripts.
 
 ```powershell
 ./scripts/build.ps1          # build
-./scripts/verify.ps1         # build + 268 offline checks
+./scripts/verify.ps1         # build + 293 offline checks
 ./scripts/package.ps1        # build + dist zip
 ```
 
@@ -302,13 +292,16 @@ match SEED2's Act 2. In Act 3, both should switch to SEED3.
 
 * `dotnet build StitchtheSpire2.csproj -c Release` completed with 0 warnings
   and 0 errors.
-* **All 268 offline checks passed** (`./scripts/verify.ps1`). The verifier
+* **All 293 offline checks passed** (`./scripts/verify.ps1`). The verifier
   loads the mod alongside the game assemblies. It compares each act's rooms
   with `RunManager.GenerateRooms()`, including the A10 second boss, and
   checks relic order and shop stock against a fresh run. It also tests
   modifier restrictions, seed files, version checks, replay results,
   backup recovery, startup checks, runtime warnings, translations and
   every Harmony binding.
+* In Dread at A10, the verifier used seeds `1 / 19 / 22` and reloaded
+  the save in Act 2. Maps, rooms, both final bosses and Dominions matched
+  fresh Dread runs for the corresponding seeds.
 * With Act 1 fixed at `1`, the verifier compared Acts 2 and 3 against
   fresh runs for seeds `2` through `101`. Both acts matched for all 100
   seeds, including 48 that selected a different starting region.
@@ -323,7 +316,7 @@ changes, profiles with few unlocks, other mods and the interface at 1080p.
 
 Published release notes are available in the project's GitHub Releases.
 
-## Known limitations (v1.0.4)
+## Known limitations (v1.0.5)
 
 * **Singleplayer only.** Multiplayer lobbies keep the original seed field.
   Ending a multiplayer run leaves the singleplayer record untouched.
@@ -351,20 +344,21 @@ Published release notes are available in the project's GitHub Releases.
 * Achievements, leaderboards, replays and sharing a single seed can't
   fully describe a stitched run.
 * **Backup recovery has limits.** Continue supports records from mod 1.0.x
-  on game v0.115.0 or later. The backup must match the profile, run seed
+  on game v0.115.0 or later. The backup must match the profile, mode, run seed
   and exact nonzero start time. If both files disappear, the save can
   look like an ordinary run in Custom Mode, especially in Act 1. In that case
   you may see no warning.
 * If a game update changes the generation order and the room check fails,
   the panel shows a warning and only maps switch seeds. Builds newer than
   v0.115.0 can run the mod but remain unverified. Older builds disable it.
-* The mod compiles against v0.115.0. A complete playthrough of 1.0.4
+* The mod compiles against v0.115.0. A complete playthrough of 1.0.5
   without console shortcuts is still on the release checklist.
 
 ## Where to look first if it does not stitch
 
-Check that you chose **Singleplayer → Custom → Standard** with the panel
-open and a seed in ACT2 or ACT3. Then check the `health:` log entry.
+Under **Singleplayer → Custom**, check that you chose **Standard** or
+**Dread**, opened the panel and entered a seed in ACT2 or ACT3.
+Then check the `health:` log entry.
 If the startup check disabled the mod, `StitchState.TryGetActSeedText`
 won't return a seed.
 
@@ -384,6 +378,6 @@ won't return a seed.
    `no relic queue replay` in the log. The mod uses the game's public
    bag save and load methods to reorder remaining relics. If that fails,
    shops and rewards keep the previous queue.
-6. **Continue lost the seeds.** Check the profile number, run seed and
+6. **Continue lost the seeds.** Check the profile number, game mode, run seed and
    start time in the account's `modded` directory. The log records why
    the mod rejected a record.
