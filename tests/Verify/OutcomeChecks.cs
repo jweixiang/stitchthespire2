@@ -36,6 +36,34 @@ partial class Program
         MapPointHistory = new()
     };
 
+    static void CheckUpgradeFrom105(string primary, string backup, SerializableRun saved, Func<SerializableRun, RunState> load)
+    {
+        // 1.0.5 had no policy, Ancient option or suspended opening streams.
+        var previous = JsonNode.Parse(File.ReadAllText(primary)).AsObject();
+        previous["mod_version"] = "1.0.5";
+        previous.Remove("stream_policy");
+        previous.Remove("avoid_repeat_ancients");
+        previous.Remove("run_seed_snapshot");
+        previous.Remove("progress_checksum");
+        var expected = previous.DeepClone();
+        expected["mod_version"] = ExpectedModVersion;
+        expected["stream_policy"] = "Reset";
+        expected["avoid_repeat_ancients"] = false;
+        foreach (bool fromBackup in new[] { false, true })
+        {
+            File.Delete(fromBackup ? primary : backup);
+            File.WriteAllText(fromBackup ? backup : primary, previous.ToJsonString());
+            var loaded = load(saved);
+            var upgraded = JsonNode.Parse(File.ReadAllText(primary)).AsObject();
+            bool hasChecksum = upgraded["progress_checksum"]?.GetValue<string>().Length == 64;
+            upgraded.Remove("progress_checksum");
+            Check($"1.0.5 {saved.GameMode} {(fromBackup ? "backup" : "primary")} resumes and upgrades both copies",
+                loaded.Rng.Seed == new RunRngSet("19").Seed &&
+                hasChecksum && JsonNode.DeepEquals(upgraded, expected) &&
+                File.Exists(backup) && File.ReadAllText(backup) == File.ReadAllText(primary));
+        }
+    }
+
     static void OutcomeChecks(Assembly mod, string dir)
     {
         const long time = 88001;
@@ -112,6 +140,7 @@ partial class Program
         var shuffle = run.Rng.Shuffle.NextInt();
         var shops = run.Players[0].PlayerRng.Shops.NextInt();
         string valid = File.ReadAllText(primary);
+        CheckUpgradeFrom105(primary, backup, saved, Load);
         File.Delete(primary);
         var loaded = Load(saved);
         Check("missing primary recovers by seed and time, with a visible notice",
@@ -133,12 +162,60 @@ partial class Program
         Check("valid JSON without run data also recovers from backup",
             Notice() == "RecoveredCorrupt" && loaded.Rng.Seed == run.Rng.Seed);
         var incomplete = JsonNode.Parse(valid);
+        incomplete.AsObject().Remove("results");
+        incomplete.AsObject().Remove("inputs");
+        File.WriteAllText(primary, incomplete.ToJsonString());
+        loaded = Load(saved);
+        Check("a current record without results and inputs requires recovery",
+            Notice() == "RecoveredCorrupt" && State("ResultFor", 1).ToString() == "Full");
+        incomplete = JsonNode.Parse(valid);
         incomplete.AsObject().Remove("game_mode");
         File.WriteAllText(primary, incomplete.ToJsonString());
         loaded = Load(saved);
         Check("a current record without game_mode requires recovery",
             Notice() == "RecoveredCorrupt" && StringProp(ReadJson(primary), "game_mode") == "Standard");
+        foreach (string key in new[] { "stream_policy", "avoid_repeat_ancients" })
+        {
+            var missingOption = JsonNode.Parse(File.ReadAllText(primary)).AsObject();
+            missingOption.Remove(key);
+            File.WriteAllText(primary, missingOption.ToJsonString());
+            loaded = Load(saved);
+            Check($"a missing {key} restores the saved preference from the backup",
+                Notice() == "RecoveredCorrupt" && ReadJson(primary).TryGetProperty(key, out _));
+        }
+        // Missing fields must not acquire the defaults for a blank act or a
+        // successful replay. Compare both files before another act writes them.
+        foreach (string key in new[] { "act1", "act2", "act3", "fixed_first_act", "replay_trusted" })
+        {
+            var partial = JsonNode.Parse(valid).AsObject();
+            partial.Remove(key);
+            File.WriteAllText(backup, valid);
+            File.WriteAllText(primary, partial.ToJsonString());
+            loaded = Load(saved);
+            Check($"a missing {key} cannot replace the complete backup",
+                Notice() == "RecoveredCorrupt" && File.ReadAllText(primary) == valid &&
+                File.ReadAllText(backup) == valid && loaded.Rng.Seed == run.Rng.Seed);
+        }
+        var futureAct = JsonNode.Parse(valid);
+        futureAct["act3"] = "51";
+        File.WriteAllText(backup, valid);
+        File.WriteAllText(primary, futureAct.ToJsonString());
+        loaded = Load(saved);
+        Check("a changed future act is recovered from the original input and backup",
+            Notice() == "RecoveredCorrupt" && File.ReadAllText(backup) == valid);
+        Enter(loaded, 2);
+        Check("the recovered future act still switches to 22", loaded.Rng.Seed == final.Rng.Seed);
+        futureAct["act3"] = null;
+        File.WriteAllText(primary, futureAct.ToJsonString());
+        File.Delete(backup);
+        loaded = Load(saved);
+        Check("an incomplete active record without a backup stays untouched",
+            Notice() == "Corrupt" && !(bool)State("IsStitchedRun", loaded) &&
+            File.ReadAllText(primary) == futureAct.ToJsonString() && !File.Exists(backup));
         incomplete["mod_version"] = "1.0.4";
+        incomplete.AsObject().Remove("stream_policy");
+        incomplete.AsObject().Remove("avoid_repeat_ancients");
+        incomplete.AsObject().Remove("run_seed_snapshot");
         File.WriteAllText(primary, incomplete.ToJsonString());
         File.Delete(backup);
         loaded = Load(saved);
@@ -185,6 +262,19 @@ partial class Program
         Check("unsupported primary is not bypassed by a matching backup",
             Notice() == "Incompatible" && Text(loaded).Contains("不兼容"));
         changed["schema"] = 1;
+        changed["mod_version"] = "1.2.0";
+        File.WriteAllText(primary, changed.ToJsonString());
+        loaded = Load(saved);
+        Check("1.2.0 primary blocks adoption even with a matching current backup",
+            Notice() == "Incompatible" && !(bool)State("IsStitchedRun", loaded) &&
+            File.ReadAllText(primary) == changed.ToJsonString() && File.ReadAllText(backup) == valid);
+        changed["stream_policy"] = "FuturePolicy";
+        File.WriteAllText(primary, changed.ToJsonString());
+        loaded = Load(saved);
+        Check("an unknown future stream option cannot make an incompatible record look corrupt",
+            Notice() == "Incompatible" && !(bool)State("IsStitchedRun", loaded) &&
+            File.ReadAllText(primary) == changed.ToJsonString() && File.ReadAllText(backup) == valid);
+        changed = JsonNode.Parse(valid);
         changed["act2"] = "20";
         File.WriteAllText(primary, changed.ToJsonString());
         loaded = Load(saved);
@@ -198,6 +288,15 @@ partial class Program
         run = GeneratedRun("1");
         Begin(run, "19", "");
         Call(replay, "SetTrustedForTest", false, "test");
+        State("RefreshActiveRecord");
+        var untrusted = JsonNode.Parse(File.ReadAllText(primary)).AsObject();
+        untrusted.Remove("replay_trusted");
+        File.WriteAllText(primary, untrusted.ToJsonString());
+        run = Load(SaveSnapshot(run, time));
+        Check("a lost replay verdict recovers the failed self-check before Act 2",
+            Notice() == "RecoveredCorrupt" && !ReadJson(backup).GetProperty("replay_trusted").GetBoolean() &&
+            File.ReadAllText(primary) == File.ReadAllText(backup));
+        run = Load(SaveSnapshot(run, time));
         Check("Act 1 shows just the run seed when replay is unavailable", Text(run) == "1");
         Enter(run, 1);
         Check("map-only switch shows just the map seed", Text(run) == "19");
@@ -259,6 +358,9 @@ partial class Program
             StringProp(entry, "act2") == "19" && StringProp(entry, "act3") == "01");
         var legacy = JsonNode.Parse(valid);
         legacy["mod_version"] = "1.0.3";
+        legacy.AsObject().Remove("stream_policy");
+        legacy.AsObject().Remove("avoid_repeat_ancients");
+        legacy.AsObject().Remove("run_seed_snapshot");
         legacy.AsObject().Remove("game_mode");
         legacy.AsObject().Remove("inputs");
         legacy.AsObject().Remove("results");

@@ -101,6 +101,37 @@ internal static class L10n
                 "展開每幕種子");
     }
 
+    public static string OptionsTitle => Pick("Settings", "设置", "設定");
+    public static string BackToSeeds => Pick("Back", "返回", "返回");
+    public static string StreamHeading => Pick("Random streams", "随机流", "隨機流");
+    public static string ChangePolicy => Pick("Select to cycle through three modes.",
+        "点击切换三种模式。", "點選切換三種模式。");
+
+    public static string PolicyName(StreamPolicy policy) => policy switch
+    {
+        StreamPolicy.Reset => Pick("Reset each act", "每幕重置", "每幕重設"),
+        StreamPolicy.Continue => Pick("Continue on same seed", "同种子延续", "同種子延續"),
+        _ => Pick("Continue and restore", "延续并恢复", "延續並恢復")
+    };
+
+    public static string PolicyHint(StreamPolicy policy) => policy switch
+    {
+        StreamPolicy.Reset => Pick("Restart each stitched act’s streams, even if the seed stays the same.",
+            "每次拼接都重置随机流，即使种子相同。", "每次拼接都重設隨機流，即使種子相同。"),
+        StreamPolicy.Continue => Pick("Keep progress across acts until the seed changes. Then start fresh.",
+            "相邻两幕种子相同就延续随机流，换种子则从头开始。", "相鄰兩幕種子相同就延續隨機流，換種子則從頭開始。"),
+        _ => Pick("Keep progress on the same seed. Returning to the run seed restores its progress.",
+            "同种子延续随机流。回到本局种子时，从离开时的进度继续。", "同種子延續隨機流。回到本局種子時，從離開時的進度繼續。")
+    };
+
+    public static string AncientOption(bool enabled) => enabled
+        ? Pick("Avoid repeat Ancients · On", "避免先古之民重复 · 开", "避免先古之民重複 · 開")
+        : Pick("Avoid repeat Ancients · Off", "避免先古之民重复 · 关", "避免先古之民重複 · 關");
+
+    public static string AncientHint => Pick("If an Ancient appeared in an earlier act, choose another when possible.",
+        "尽量选择之前各幕中未出现过的先古之民。",
+        "盡量選擇之前各幕中未出現過的先古之民。");
+
     /// <summary>
     /// Prefix for the banner body. The reason itself stays English because it
     /// names patches and reflected fields; it is what the log shows too.
@@ -139,6 +170,7 @@ internal static class L10n
         RecordNotice.Incompatible => Pick("Wrong version", "记录版本不兼容", "記錄版本不相容"),
         RecordNotice.RestoreFailed => Pick("Restore failed", "恢复失败", "恢復失敗"),
         RecordNotice.WriteFailed => Pick("Save error", "分幕写入失败", "分幕寫入失敗"),
+        RecordNotice.Busy => Pick("Record in use", "分幕记录被占用", "分幕記錄被佔用"),
         RecordNotice.RecoveredMissing => Pick("Missing · recovered", "记录缺失·已恢复", "記錄缺失·已恢復"),
         RecordNotice.RecoveredCorrupt => Pick("Damaged · recovered", "记录损坏·已恢复", "記錄損壞·已恢復"),
         _ => ""
@@ -147,6 +179,10 @@ internal static class L10n
     public static string RecordMessage(RecordNotice notice) => notice switch
     {
         RecordNotice.None => "",
+        RecordNotice.Busy => Pick(
+            "The seed record is locked. Close the other program and reload the save to resume stitching.",
+            "其他程序正在占用分幕记录。请解除占用后重新读档，恢复拼接。",
+            "其他程式正在佔用分幕記錄。請解除佔用後重新讀檔，恢復拼接。"),
         RecordNotice.WriteFailed => Pick(
             "Could not save the per-act record or backup. Continue may lose the seeds.",
             "分幕记录或备份写入失败。继续游戏时可能无法恢复种子。",

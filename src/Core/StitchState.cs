@@ -43,6 +43,32 @@ internal static partial class StitchState
     /// <summary>True when the Custom Run panel is showing the per-act rows.</summary>
     public static bool PanelExpanded { get; private set; } = true;
 
+    internal static StreamPolicy PreferredPolicy { get; private set; } = StreamPolicy.Resume;
+    internal static bool PreferUniqueAncients { get; private set; }
+
+    // Preferences can change in the lobby while a saved run is in progress.
+    internal static StreamPolicy ActivePolicy { get; private set; }
+    internal static bool AvoidRepeatAncients { get; private set; }
+    internal static RunSeedSnapshot? OpeningSnapshot { get; set; }
+
+    internal static void SetOptions(StreamPolicy policy, bool avoidRepeatAncients)
+    {
+        SetPreferredPolicy(policy);
+        SetUniqueAncients(avoidRepeatAncients);
+    }
+
+    internal static void SetPreferredPolicy(StreamPolicy policy)
+    {
+        PreferredPolicy = Enum.IsDefined(policy) ? policy : StreamPolicy.Resume;
+        RememberSetting("stream_policy", PreferredPolicy);
+    }
+
+    internal static void SetUniqueAncients(bool avoidRepeatAncients)
+    {
+        PreferUniqueAncients = avoidRepeatAncients;
+        RememberSetting("avoid_repeat_ancients", PreferUniqueAncients);
+    }
+
     private static string _key = "";
     private static GameMode _mode;
     private static long _startTime;
@@ -88,6 +114,7 @@ internal static partial class StitchState
     public static void SetPanelExpanded(bool expanded)
     {
         PanelExpanded = expanded;
+        RememberSetting("panel_expanded", expanded);
     }
 
     /// <summary>
@@ -214,8 +241,8 @@ internal static partial class StitchState
             return false;
         }
         // If returning to the run seed failed, the previous streams survived.
-        int source = _results[act] == ActOutcome.RestoreFailed ? act - 1 : act;
-        return WasReseeded(source) && ApplyRootSeed(run, source);
+        int source = StreamSource(act);
+        return UsesActSeed(source) && ApplyRootSeed(run, source);
     }
 
     private static FieldInfo? _rootSeedField;
@@ -277,7 +304,7 @@ internal static partial class StitchState
     /// state the 1.0 guard exists to prevent. Stop stitching for the session
     /// instead of only logging it.
     /// </summary>
-    private static void FailStitching(string reason)
+    internal static void FailStitching(string reason)
     {
         var run = CurrentRun;
         ModHealth.Disable(reason);
@@ -323,6 +350,11 @@ internal static partial class StitchState
         }
 
         FixedFirstAct = fixedFirstAct;
+        ActivePolicy = PreferredPolicy;
+        AvoidRepeatAncients = PreferUniqueAncients;
+        OpeningSnapshot = null;
+        _beforeBacktrack = null;
+        _secondDeparture = null;
         _inputs = (string[])DraftSeeds.Clone();
         _results = new ActOutcome[ActCount];
         _results[0] = ActOutcome.RunSeed;
@@ -336,7 +368,7 @@ internal static partial class StitchState
         // showing a seed the run is not using: say so instead of failing
         // silently (reopening the screen used to do exactly that).
         if (NGame.Instance?.DebugSeedOverride == null &&
-            !string.IsNullOrEmpty(DraftSeeds[0]) &&
+            !string.IsNullOrWhiteSpace(DraftSeeds[0]) &&
             !string.Equals(SeedHelper.CanonicalizeSeed(DraftSeeds[0]), _key, StringComparison.Ordinal))
         {
             ModLog.Warn(
@@ -465,6 +497,11 @@ internal static partial class StitchState
         Array.Clear(_results);
         CurrentRun = null;
         FixedFirstAct = false;
+        ActivePolicy = StreamPolicy.Reset;
+        AvoidRepeatAncients = false;
+        OpeningSnapshot = null;
+        _beforeBacktrack = null;
+        _secondDeparture = null;
         ActRoomReplay.Reset();
     }
 
@@ -502,20 +539,51 @@ internal static partial class StitchState
         return false;
     }
 
-    private static bool WasReseeded(int index) =>
-        index > 0 && index < ActCount && !string.IsNullOrWhiteSpace(ActiveSeeds[index]) && Switched(_results[index]);
+    // The mask identifies which seed owns the streams, including a continued
+    // stream. Map-only acts still use the run seed.
+    internal static bool UsesActSeed(int index) =>
+        index > 0 && index < ActCount && !string.IsNullOrWhiteSpace(ActiveSeeds[index]) && FollowsActSeed(_results[index]);
 
-    private static bool Switched(ActOutcome result) =>
+    private static bool FollowsActSeed(ActOutcome result) =>
         result is ActOutcome.Full or ActOutcome.RelicFallback or ActOutcome.LegacyStitched;
 
     internal static ActOutcome ResultFor(int actIndex) => _results[actIndex];
 
-    // Only restore after a real switch. A map-only act retains the run RNGs.
-    public static bool ShouldRestoreRunStreams(int actIndex) => WasReseeded(actIndex - 1);
+    private static int StreamSource(int index) => _results[index] == ActOutcome.RestoreFailed ? index - 1 : index;
 
-    internal static void RecordTransition(int actIndex, bool reseeded, bool relicFallback, bool restoreFailed)
+    internal static string StreamSeedFor(int index)
     {
-        _results[actIndex] = (restoreFailed, reseeded, relicFallback) switch
+        int source = StreamSource(index);
+        return UsesActSeed(source) ? ActiveSeeds[source] : _key;
+    }
+
+    internal static void RecordBacktrack(int index, bool? relicFallback)
+    {
+        Array.Clear(_results, index + 1, ActCount - index - 1);
+        if (index == 0)
+        {
+            OpeningSnapshot = null;
+        }
+        else if (_results[index] == ActOutcome.Unplayed)
+        {
+            // A jump from Act 1 to Act 3 skipped Act 2. Its first entry
+            // will record the transition once its rooms are installed.
+            return;
+        }
+        else if (relicFallback.HasValue)
+        {
+            RecordTransition(index, UsesActSeed(index), relicFallback.Value, false);
+            return;
+        }
+        RefreshActiveRecord();
+    }
+
+    public static bool ShouldRestoreRunStreams(int actIndex) => UsesActSeed(actIndex - 1) &&
+        (ActivePolicy == StreamPolicy.Reset || ActiveSeeds[actIndex - 1] != _key);
+
+    internal static void RecordTransition(int actIndex, bool usedActSeed, bool relicFallback, bool restoreFailed)
+    {
+        _results[actIndex] = (restoreFailed, usedActSeed, relicFallback) switch
         {
             (true, _, _) => ActOutcome.RestoreFailed,
             (_, true, true) => ActOutcome.RelicFallback,
@@ -524,6 +592,10 @@ internal static partial class StitchState
                 relicFallback ? ActOutcome.MapOnlyRelicFallback : ActOutcome.MapOnly,
             _ => relicFallback ? ActOutcome.RelicFallback : ActOutcome.RunSeed
         };
+        if (actIndex == 1 && StreamSeedFor(actIndex) == _key)
+        {
+            OpeningSnapshot = null;
+        }
         RefreshActiveRecord();
     }
 

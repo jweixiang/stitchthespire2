@@ -65,7 +65,12 @@ internal sealed class MapSeedHook : ModHook
         }
         if (!StitchState.TryGetActSeed(run, actIndex, out ulong actSeed))
         {
-            return;
+            // A failed restore leaves Act 2's streams live. Blank Act 3 still uses the opening map.
+            if (actIndex != 2 || StitchState.ResultFor(actIndex) != ActOutcome.RestoreFailed ||
+                !StitchState.TryGetActSeed(run, 0, out actSeed))
+            {
+                return;
+            }
         }
 
         mapRng = new Rng(actSeed, $"act_{actIndex + 1}_map");

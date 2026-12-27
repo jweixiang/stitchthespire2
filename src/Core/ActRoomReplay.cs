@@ -356,7 +356,7 @@ internal static class ActRoomReplay
         };
     }
 
-    private static bool SameRooms(RoomSet live, RoomSet replayed)
+    internal static bool SameRooms(RoomSet live, RoomSet replayed)
     {
         return SameIds(live.events, replayed.events)
             && SameIds(live.normalEncounters, replayed.normalEncounters)

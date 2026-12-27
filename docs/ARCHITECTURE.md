@@ -90,7 +90,7 @@ ModEntry.Initialize()
 | Component | Target | Patch | Critical | Why this seam |
 |---|---|---|---|---|
 | `MapSeedHook` | `StandardActMap` ctor | prefix | yes | `CreateFor` may be inlined; the ctor receives the `Rng`, so swapping it is reliable |
-| `ActTransitionHook` | `RunManager.SetActInternal` | prefix | yes | root seed, rooms and the relic queue must change before `GenerateMap()`; the official `BeforeActEntered` fires after it |
+| `ActTransitionHook` | `RunManager.SetActInternal` | prefix | yes | apply the selected stream policy and any room or relic changes before `GenerateMap()` |
 | `RunSetupHook` | `StartRunLobby.BeginRunForAllPlayersIfAllReady` | prefix | no | the lobby chooses its seed on ready-up, and a programmatic `LineEdit.Text` does not emit `text_changed` |
 | `RunSetupHook` | `NCustomRunScreen.BeginRun` | prefix | yes | capture explicit or first-discovery region selection before the run starts |
 | `RunSetupHook` | `RunManager.SetUpNewSingleplayer` | postfix | yes | snapshot the draft and self-check the replay as soon as the run exists |
@@ -158,7 +158,9 @@ If a future version lets us remove patches, try the changes in this order.
 ## Seed and run state
 
 `StitchState.SupportsLobby` limits the panel and ACT1 override to
-singleplayer Custom lobbies in Standard or Dread. Both modes use
+singleplayer Custom lobbies in Standard or Dread. With the panel open,
+`RunSetupHook` passes `null` to the lobby for a blank or whitespace-only
+ACT1 so the game can pick a random seed. Both modes use
 `StandardActMap`. The transition prefix installs the target rooms before
 `DreadRunModel.BeforeActEntered` reads `ActModel.DominionBossEncounter`.
 On Continue, the game applies the Dominion from the saved bosses.
@@ -169,6 +171,12 @@ On Continue, the game applies the Dominion from the saved bosses.
   `run_seeds.json`. Startup and exit both clear the draft.
 * `ActiveSeeds` holds the seeds used to start the current run.
   `active_runN.json` preserves them for Continue.
+
+`SeedPanel.Options` saves `stream_policy` and `avoid_repeat_ancients` in
+`settings.json`. New runs default to `Resume` with repeat avoidance off.
+`BeginRunWithSelection` copies both preferences into the active record.
+Continue uses those saved values. Runs from 1.0.x lack both fields and
+keep `Reset` with repeat avoidance off.
 
 For finished runs, `history_seedsN.json` maps each start time to the seeds
 used in that run. The mod updates this file just after the game saves a
@@ -199,6 +207,60 @@ public `LoadFromSerializable()` applies that order to the existing bag.
 The original snapshot is available for rollback. Neither the shared chest
 bag nor the modifier setup hooks are touched.
 
+### Stream policy at act transitions
+
+`ActTransitionHook` ignores duplicate entries into the current act. If
+another mod sends the player back, the hook keeps the target act's rooms
+and switches to the streams recorded for that act. Map-only acts use
+the opening streams. The hook uses the opening snapshot when available.
+It resets later outcomes and restores the opening rooms for later acts
+that had switched seeds, so a failed replay on re-entry has a fallback.
+When choosing an Ancient, the hook skips acts the player never entered.
+On a backward transition it also undoes replacements in later acts.
+For a first visit to Act 2 from Act 3, the source of the live streams is
+Act 3. This keeps same-seed counters and relic queues in place.
+
+For seeds A and B, the third act depends on the selected policy.
+
+| Policy | A / B / B | A / B / A or A / B / blank |
+|---|---|---|
+| `Reset` | Restart B's streams and reorder remaining relics for B. | Restart A's streams and reorder remaining relics for A. |
+| `Continue` | Install B's Act 3 rooms and keep its streams and relic queue at their current positions. | Restart A as in `Reset`. |
+| `Resume` | Continue B as in `Continue`. | Restore A's streams and remaining relic order from the end of Act 1. |
+
+The comparison uses canonical seeds and the streams that actually switched.
+If Act 2 only changed the map, a blank Act 3 leaves A's streams alone.
+With either continuation policy, entering A explicitly also keeps A's
+original rooms. An empty field always uses those rooms.
+
+Under `Resume`, `RunSeedSnapshot` captures the run and player streams and
+the player's relic order just before the first switch away from A, even
+if that happens in Act 3. Only
+a successful switch commits `run_seed_snapshot` to the active record and
+its backup. Continue validates it against A and discards it when loading
+a save from before that switch. Restoring A preserves current card rarity
+and potion odds and excludes relics removed since the switch.
+
+The snapshot needs all four relic queues, even if some are empty. After
+the switch, each remaining base-game relic in the save must also appear in
+the snapshot under its usual rarity. If restoring A fails, the mod rolls
+the streams back to B. For a blank ACT3, `MapSeedHook` uses A directly
+so the map still matches the readout and Run History.
+
+### Repeat Ancients
+
+When enabled, `AncientSelection` compares the target Ancient with those
+in the actual earlier acts. Only a repeated member of the target act's
+shared subset can change. Candidates come from that act's unlocked
+Ancients and its assigned shared subset, excluding earlier IDs. A separate
+RNG uses the target seed and act index to pick from the sorted IDs.
+
+Selection runs after room replay and leaves both bosses and the rest of
+the room set intact. For original rooms, the mod first checks the saved
+room IDs against a fresh replay of the opening seed. It skips tutorials,
+untrusted replays, mismatches and empty candidate lists. The game saves
+the chosen Ancient with the rooms, so Continue never rerolls it.
+
 ## Adding a hook
 
 1. Add a `ModHook` subclass in `src/Hooks/`, with a `Component` name and one
@@ -222,8 +284,10 @@ game version once.
 
 Two fields are required. The mod uses `RunRngSet.<Seed>k__BackingField` to
 switch the root seed and `ActModel._sharedAncientSubset` to roll back room
-changes. Without `RunManager._startTime`, Continue matches the primary by
-mode and seed. Automatic backup recovery requires a known start time.
+changes. If `RunManager._startTime` is unavailable, the mod writes zero.
+Continue can match by mode and seed alone only when both the primary and
+the game save have no start time. Backup recovery requires an exact match
+between two positive start times.
 
 During play, `ModHealth` raises `Changed` when the state becomes `Degraded`
 or `Disabled`. The Custom Mode panel listens for that event. If a root seed
@@ -245,14 +309,30 @@ with the named `ActOutcome` of each act. The mask is derived from those
 outcomes for older readers. The seed fields still hold canonical values.
 The history store keeps effective map seeds alongside the same two arrays.
 An unplayed act is explicitly marked. Older history entries still show
-just their seed. Upgraded active records cannot recover the first field's
-original spelling or the success of earlier relic queue switches.
+just their seed. When upgrading an earlier record, the mod stores
+`[null, act2, act3]` for validation. A null first input means the original
+spelling is unknown for all three acts. A field left blank in the panel
+is an empty string. History omits the input line for unknown spelling.
 
 Version 1.0.5 stores `game_mode` in the active record, backup and history
-entries. Earlier records without that field count as Standard. A 1.0.5
-active record missing the field triggers the usual recovery check.
+entries. Earlier records without that field count as Standard. If an active
+record from 1.0.5 or later lacks that field, Continue checks for a backup.
 The history UI checks the mode and run seed against the game's entry
 before adding labels.
+
+Mod 1.1.x reads schema 1 active records from 1.0.x and 1.1.x. Continue
+checks the schema and versions before decoding the game mode or snapshot.
+An unknown mode in a future format cannot trigger recovery from an older
+backup. All released formats include the three seed fields. Records from
+1.0.4 onward require `inputs`, `results`, `fixed_first_act` and
+`replay_trusted`. Records from 1.1.x also require both options. The
+canonical inputs for Acts 2 and 3 must match their stored seeds, even
+after the acts have been played. The `progress_checksum` field detects
+changes to these seeds, the original inputs, the suspended streams, relic
+order and backward transition data. If two older unsigned 1.1 records
+disagree about the same progress, Continue leaves both copies intact.
+After a successful restore, 1.1.0 rewrites the record with
+`mod_version` set to `1.1.0`. Mod 1.0.x rejects the rewritten record.
 
 `StitchState.Resume` discards outcomes beyond the saved act in case a
 transition reached disk before the game saved. For 1.0.3 it reads the mask.
@@ -260,14 +340,74 @@ For earlier versions it uses the replay verdict and configured seeds.
 It compares the loaded solo player's RNG seed with the hash of the expected
 seed text before applying the root. The saved streams remain untouched.
 
+Before a backward transition, the mod saves one `before_backtrack`
+checkpoint with the previous outcomes, switch mask and opening snapshot.
+If the game still has a save in the later act, Continue can recover it.
+For an A/B/A run, the `second_departure` field records a digest of the
+streams, reward odds and remaining relics at the end of Act 2. It lets
+Continue recognize that earlier save after a return to B has updated the
+suspended A streams.
+
 For runs with a positive start time, each update also writes a second
 atomic copy at `active_runN.backup.json`. A missing or unreadable primary
 permits recovery only for the same profile, mode, seed and exact nonzero start
-time. A mismatched or incompatible primary stops recovery. Missing files
+time. A readable primary can lag behind the save if a staged change was
+lost. In that case the backup must cover the saved act and match the
+player's RNG, act seeds, inputs and options. A failed self-check in a
+matching backup also takes precedence over the initial provisional pass.
+A mismatched or incompatible primary stops recovery. Missing files
 alone are normal for an unstitched run in Custom Mode. An active session or a
 different player RNG seed can reveal a lost record when both copies are
 gone. The mod warns in the readout and panel and stops stitching in that
 case. It never reconstructs a seed string from RNG state.
+
+### Locked seed files
+
+`SeedFileStore` replaces each JSON file atomically. If a reader blocks
+replacement, the mod writes the change to `<path>.pending` and retries
+in the background at intervals of up to five seconds. If the staging
+file is locked, the latest change goes to `<path>.pending.next`. These
+two names count as slots 1 and 2. If the newest slot is locked, the mod
+creates the next numbered file, starting with `<path>.pending.0000000000000003`.
+It flushes the temporary file to disk before renaming it. Later writes
+reuse the highest slot until that file is locked too.
+
+The primary and backup update independently. Each retry uses the original
+path and serialized data. A later write or deletion supersedes the queued
+operation. After a restart, the highest slot wins regardless of file
+timestamps or gaps in the sequence. Cleanup runs oldest first and stops
+at a locked file so a restart cannot expose an obsolete operation.
+
+On startup, the mod checks pending files for each profile's active
+record and backup. A pending write depends on its original file. If the
+file is gone, the mod removes the staging slots, even if the player never
+selects Continue. A locked slot goes back into the retry queue. Cleanup
+stops if the target reappears. Before retrying, the mod also checks the
+highest slot number, modification time and file size. If any of them
+changed, it leaves the newer write for recovery. A read error alone does
+not establish that a file is missing. Settings and history use their own
+recovery paths.
+
+Settings and history resume pending writes on read. If a pending update
+is unreadable, the next slot records which earlier slot it depends on.
+History updates merge by start time once the entries are readable. If the
+settings file was locked at startup, only the controls the player edited
+are written back. If the directory
+cannot accept a new file, the mod reports the write error and retries in
+memory while the game runs.
+
+Continue checks for staged changes even after a restart. They apply only
+if the original file still matches its saved size, modification time and,
+when readable, contents. The normal record checks still apply. If an
+exclusive lock prevents checking the original during recovery, Continue
+reports the lock and leaves both copies alone. For an old pending write
+with no original text, the mod checks earlier slots for that text and
+refuses to overwrite an incompatible active record.
+
+At the main menu, the previous session's network service may still exist.
+History uses the saved run's players and identity once the live session
+has ended. If the primary is locked, history can use a matching backup
+before abandonment clears the active records.
 
 ## Verification
 

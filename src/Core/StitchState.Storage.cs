@@ -6,8 +6,10 @@ using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Godot;
+using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
+using MegaCrit.Sts2.Core.Saves.Runs;
 
 namespace StitchtheSpire2.Core;
 
@@ -114,21 +116,62 @@ internal static partial class StitchState
     public static void LoadPersisted()
     {
         _shuttingDown = false;
+        try { SeedFileStore.CleanOrphanedStages(Dir); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Warn($"[StitchtheSpire2] could not check pending seed files: {e.Message}");
+        }
         LoadSettings();
         ClearDraft();
     }
 
+    // Until the first successful read, only the controls the player used
+    // have known values. The other controls still show startup defaults.
+    private static Dictionary<string, object>? _settingsEdits;
+
+    private static void RememberSetting(string key, object value)
+    {
+        if (_settingsEdits != null) _settingsEdits[key] = value;
+    }
+
     private static void LoadSettings()
+    {
+        _settingsEdits = null;
+        PanelExpanded = true;
+        SetOptions(StreamPolicy.Resume, false);
+        if (!TryLoadSettings()) _settingsEdits = new();
+    }
+
+    private static JsonElement ParseSettings(string json)
+    {
+        var settings = JsonSerializer.Deserialize<JsonElement>(json);
+        return settings.ValueKind == JsonValueKind.Object
+            ? settings : throw new JsonException("expected a settings object");
+    }
+
+    // Both arguments may be partial edits from successive locked saves.
+    // Leave missing keys out until the original settings can be read.
+    private static string MergeSettings(string previous, string edits)
+    {
+        var merged = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(previous)
+            ?? throw new JsonException("expected a settings object");
+        foreach (var field in ParseSettings(edits).EnumerateObject())
+        {
+            merged[field.Name] = field.Value;
+        }
+        return JsonSerializer.Serialize(merged, JsonOptions);
+    }
+
+    private static bool TryLoadSettings()
     {
         try
         {
             if (!File.Exists(SettingsPath))
             {
-                return;
+                return true;
             }
 
-            using JsonDocument document = JsonDocument.Parse(File.ReadAllText(SettingsPath));
-            JsonElement root = document.RootElement;
+            JsonElement root = SeedFileStore.ReadAndRetry(SettingsPath, ParseSettings, MergeSettings);
 
             // "panel_expanded" is the current key; "PanelExpanded" is what builds
             // before the rename wrote, so an existing preference survives it.
@@ -137,11 +180,26 @@ internal static partial class StitchState
             {
                 PanelExpanded = expanded;
             }
+            if (root.TryGetProperty("stream_policy", out JsonElement policy) &&
+                policy.ValueKind == JsonValueKind.String &&
+                Enum.TryParse(policy.GetString(), out StreamPolicy parsed) && Enum.IsDefined(parsed))
+            {
+                PreferredPolicy = parsed;
+            }
+            if (TryReadBool(root, "avoid_repeat_ancients", out bool avoidRepeat))
+            {
+                PreferUniqueAncients = avoidRepeat;
+            }
         }
-        catch
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            // A missing or unreadable settings file just keeps the default.
+            return false;
         }
+        catch (JsonException)
+        {
+            // An invalid settings file can be replaced on the next edit.
+        }
+        return true;
     }
 
     private static bool TryReadBool(JsonElement root, string name, out bool value)
@@ -165,7 +223,22 @@ internal static partial class StitchState
     {
         try
         {
-            WriteJson(SettingsPath, new StitchSettingsFile { PanelExpanded = PanelExpanded });
+            if (_settingsEdits is { } edits)
+            {
+                if (edits.Count != 0)
+                {
+                    SeedFileStore.Write(SettingsPath, JsonSerializer.Serialize(edits, JsonOptions), MergeSettings);
+                    edits.Clear();
+                }
+                if (TryLoadSettings()) _settingsEdits = null;
+                return;
+            }
+            WriteJson(SettingsPath, new StitchSettingsFile
+            {
+                PanelExpanded = PanelExpanded,
+                Policy = PreferredPolicy,
+                AvoidRepeatAncients = PreferUniqueAncients
+            });
         }
         catch (Exception e)
         {
@@ -197,11 +270,18 @@ internal static partial class StitchState
         ModVersion = ModHealth.ModVersion,
         GameVersion = ModHealth.GameVersion,
         Mode = _mode,
+        Policy = ActivePolicy,
+        AvoidRepeatAncients = AvoidRepeatAncients,
+        Snapshot = OpeningSnapshot,
+        BeforeBacktrack = _beforeBacktrack,
+        // A successful Act 3 reload proves the old Act 2 save was
+        // replaced. Carry its signature only across a live backtrack.
+        SecondDeparture = _beforeBacktrack?.Act == 2 ? _secondDeparture : null,
         RunSeed = _key,
         StartTime = _startTime,
         ReplayTrusted = ActRoomReplay.Trusted,
         FixedFirstAct = FixedFirstAct,
-        ReseededActs = (WasReseeded(1) ? 2 : 0) | (WasReseeded(2) ? 4 : 0),
+        ReseededActs = (UsesActSeed(1) ? 2 : 0) | (UsesActSeed(2) ? 4 : 0),
         Inputs = _inputs,
         Results = _results,
         Act1 = ActiveSeeds[0],
@@ -214,13 +294,20 @@ internal static partial class StitchState
         try
         {
             var record = SnapshotActiveRun();
-            WriteJson(ActiveRunPath, record);
-            // Recovery requires a positive, exact start time on both sides.
+            record.ProgressChecksum = ProgressChecksum(record);
+            string json = JsonSerializer.Serialize(record, JsonOptions);
+            // An unavailable primary must not prevent a healthy backup from
+            // receiving the same transition. Both copies use immutable text.
+            bool saved = SaveCopy(ActiveRunPath, json);
             if (record.StartTime > 0)
             {
-                WriteJson(BackupPath, record);
+                saved &= SaveCopy(BackupPath, json);
             }
-            if (Notice == RecordNotice.WriteFailed)
+            if (!saved)
+            {
+                SetNotice(RecordNotice.WriteFailed, CurrentRun);
+            }
+            else if (Notice == RecordNotice.WriteFailed)
             {
                 SetNotice(RecordNotice.None);
             }
@@ -232,48 +319,84 @@ internal static partial class StitchState
         }
     }
 
-    // A mismatched or unsupported primary is never bypassed with an older copy.
-    private static StitchActiveRunFile? FindMatchingActiveRun(
-        string key, long startTime, GameMode mode, out RecordNotice notice)
+    private static bool SaveCopy(string path, string json)
     {
-        var file = ReadActiveRunFile(ActiveRunPath, out notice);
-        if (file != null)
+        try
         {
-            if (!Matches(file, key, startTime, mode))
-            {
-                notice = RecordNotice.Mismatch;
-                return null;
-            }
+            SeedFileStore.Write(path, json);
+            return true;
+        }
+        catch (Exception e)
+        {
+            Warn($"[StitchtheSpire2] could not persist {Path.GetFileName(path)}: {e.Message}");
+            return false;
+        }
+    }
+
+    // Both files have already passed the save's seed, mode and start-time checks.
+    private static bool SamePlan(StitchActiveRunFile a, StitchActiveRunFile b) =>
+        a.Act2 == b.Act2 && a.Act3 == b.Act3 && a.FixedFirstAct == b.FixedFirstAct &&
+        (a.Policy ?? StreamPolicy.Reset) == (b.Policy ?? StreamPolicy.Reset) &&
+        (a.AvoidRepeatAncients ?? false) == (b.AvoidRepeatAncients ?? false) &&
+        a.OriginalInputs().SequenceEqual(b.OriginalInputs());
+
+    private static StitchActiveRunFile? FindMatchingActiveRun(
+        string key, SerializableRun save, int act, ulong? playerSeed, out RecordNotice notice,
+        bool historyOnly = false)
+    {
+        var bag = SavedRelicBag(save);
+        StitchActiveRunFile? Read(string path, out RecordNotice status) =>
+            ReadActiveRunFile(path, key, save, act, bag, playerSeed, out status);
+
+        var file = Read(ActiveRunPath, out notice);
+        if (save.StartTime <= 0 || act < 0 || act >= ActCount ||
+            notice == RecordNotice.Mismatch || (notice == RecordNotice.Busy && !historyOnly) ||
+            (file != null && !TryValidateRecord(file, out _)))
+        {
             return file;
         }
 
-        if (startTime > 0)
+        // A lost staged write can leave a readable primary one transition
+        // behind, or leave the provisional verdict from before self-check.
+        bool behind = file?.Results?[act] == ActOutcome.Unplayed;
+        bool provisional = file is { ReplayTrusted: true, ReseededActs: 0 };
+        bool unsigned = file is { ProgressChecksum: null, Policy: not null };
+        if (file != null && !behind && !provisional && !unsigned)
         {
-            var backup = ReadActiveRunFile(BackupPath, out _);
-            if (backup != null && backup.StartTime == startTime && Matches(backup, key, startTime, mode))
+            return file;
+        }
+        var backup = Read(BackupPath, out _);
+        if (backup == null || !TryValidateRecord(backup, out _))
+        {
+            return file;
+        }
+        if (file != null)
+        {
+            // Early 1.1 records have no checksum. When two copies claim
+            // the same progress but disagree, preserve the evidence.
+            if (unsigned && file.Results != null && backup.Results != null &&
+                file.Results.SequenceEqual(backup.Results) && file.Policy == backup.Policy &&
+                (!SamePlan(file, backup) || ProgressChecksum(file) != ProgressChecksum(backup)))
             {
-                notice = notice == RecordNotice.Missing
-                    ? RecordNotice.RecoveredMissing : RecordNotice.RecoveredCorrupt;
-                return backup;
+                notice = RecordNotice.Corrupt;
+                return null;
+            }
+            // Never resolve an explicit conflict by guessing which file is
+            // newer. A failed self-check is final for the same run.
+            if ((backup.ReplayTrusted && (!behind || !file.ReplayTrusted)) ||
+                !SamePlan(file, backup) || backup.Results == null || backup.Results[act] == ActOutcome.Unplayed ||
+                (act > 0 && !playerSeed.HasValue) || !MatchesPlayerSeed(backup, backup.Results, act, playerSeed))
+            {
+                return file;
             }
         }
-        return null;
-    }
-
-    private static bool Matches(StitchActiveRunFile file, string key, long startTime, GameMode mode)
-    {
-        if (file.RunSeed != key || (file.Mode ?? GameMode.Standard) != mode)
-        {
-            return false;
-        }
-        return file.StartTime == 0 || startTime == 0 || file.StartTime == startTime;
+        notice = notice == RecordNotice.Missing
+            ? RecordNotice.RecoveredMissing : RecordNotice.RecoveredCorrupt;
+        return backup;
     }
 
     /// <summary>
-    /// A record is only adopted when it has this build's schema, was written by
-    /// this mod line and on a game build this release still supports (v0.115.0 or
-    /// newer). A record from an older, unsupported build is refused rather than
-    /// guessed at.
+    /// Checks the record's schema, game version and mod version before adoption.
     /// </summary>
     internal static bool TryValidateRecord(StitchActiveRunFile file, out string reason)
     {
@@ -303,9 +426,8 @@ internal static partial class StitchState
     }
 
     /// <summary>
-    /// Compares the major/minor part of two mod version strings, so a patch
-    /// release can still read records written by the previous patch. A missing
-    /// or unparsable value is accepted.
+    /// Patch releases share records. Mod 1.1.x can also read 1.0.x records.
+    /// A missing or unparsable version is accepted.
     /// </summary>
     private static bool ModVersionsMatch(string? stored, string? current)
     {
@@ -320,7 +442,8 @@ internal static partial class StitchState
             return true;
         }
 
-        return storedMajor == currentMajor && storedMinor == currentMinor;
+        return storedMajor == currentMajor &&
+            (storedMinor == currentMinor || (currentMajor == 1 && currentMinor == 1 && storedMinor == 0));
     }
 
     /// <summary>
@@ -329,46 +452,51 @@ internal static partial class StitchState
     /// file (`&lt;start_time&gt;.run`), so the history screen can find it later
     /// without parsing or modifying that file.
     /// </summary>
-    private static void PersistHistorySeedsEntry(StitchHistorySeedsEntry entry)
+    private static bool PersistHistorySeedsEntry(StitchHistorySeedsEntry entry)
     {
         try
         {
-            StitchHistorySeedsFile? existing = ReadHistorySeedsFile();
-            if ((existing == null && File.Exists(HistorySeedsPath)) ||
-                (existing != null && existing.Schema != StitchHistorySeedsFile.SchemaVersion))
+            var update = new StitchHistorySeedsFile
             {
-                Warn("[StitchtheSpire2] preserving unreadable or incompatible run-history seeds");
-                return;
-            }
-            var file = existing ?? new StitchHistorySeedsFile();
-            file.Schema = StitchHistorySeedsFile.SchemaVersion;
-            file.Entries ??= new Dictionary<string, StitchHistorySeedsEntry>();
-
-            string key = HistoryKey(entry.StartTime);
-            file.Entries[key] = entry;
-
-            if (file.Entries.Count > HistorySeedLimit)
-            {
-                // Keep the newest entries. The run history itself is capped by
-                // the game's cloud-save rules, so a much larger map only hides
-                // records that can never be opened again.
-                string[] stale = file.Entries.Values
-                    .OrderByDescending(e => e.StartTime)
-                    .Skip(HistorySeedLimit)
-                    .Select(e => HistoryKey(e.StartTime))
-                    .ToArray();
-                foreach (string staleKey in stale)
-                {
-                    file.Entries.Remove(staleKey);
-                }
-            }
-
-            WriteJson(HistorySeedsPath, file);
+                Schema = StitchHistorySeedsFile.SchemaVersion,
+                Entries = { [HistoryKey(entry.StartTime)] = entry }
+            };
+            SeedFileStore.Write(HistorySeedsPath, JsonSerializer.Serialize(update, JsonOptions), MergeHistory);
+            return true;
         }
         catch (Exception e)
         {
             Warn($"[StitchtheSpire2] could not persist the run-history seeds: {e.Message}");
+            return false;
         }
+    }
+
+    // Also runs on a retry worker. Only the two immutable JSON strings are
+    // inputs, so a profile switch cannot redirect or change an older update.
+    private static string MergeHistory(string existing, string updates)
+    {
+        static StitchHistorySeedsFile Parse(string json)
+        {
+            var file = JsonSerializer.Deserialize<StitchHistorySeedsFile>(json, JsonOptions);
+            if (file?.Schema != StitchHistorySeedsFile.SchemaVersion || file.Entries == null ||
+                file.Entries.Values.Any(entry => entry == null))
+            {
+                throw new JsonException("preserving unreadable or incompatible run-history seeds");
+            }
+            return file;
+        }
+
+        var history = Parse(existing);
+        foreach (var (key, entry) in Parse(updates).Entries)
+        {
+            history.Entries[key] = entry;
+        }
+        if (history.Entries.Count > HistorySeedLimit)
+        {
+            history.Entries = history.Entries.OrderByDescending(pair => pair.Value.StartTime)
+                .Take(HistorySeedLimit).ToDictionary();
+        }
+        return JsonSerializer.Serialize(history, JsonOptions);
     }
 
     /// <summary>The per-act seed record of the history entry that started at <paramref name="startTime"/>.</summary>
@@ -407,7 +535,7 @@ internal static partial class StitchState
             {
                 return null;
             }
-            return JsonSerializer.Deserialize<StitchHistorySeedsFile>(File.ReadAllText(path), JsonOptions);
+            return JsonSerializer.Deserialize<StitchHistorySeedsFile>(SeedFileStore.Read(path, MergeHistory), JsonOptions);
         }
         catch
         {
@@ -418,22 +546,97 @@ internal static partial class StitchState
     private static string HistoryKey(long startTime) =>
         startTime.ToString(CultureInfo.InvariantCulture);
 
-    private static StitchActiveRunFile? ReadActiveRunFile(string path, out RecordNotice notice)
+    private static StitchActiveRunFile ReadActiveRunHeader(JsonElement root)
     {
+        string Text(string name) => root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString()! : "";
+
+        bool hasSchema = root.TryGetProperty("schema", out var schema);
+        var header = new StitchActiveRunFile
+        {
+            Schema = schema.ValueKind == JsonValueKind.Number && schema.TryGetInt32(out int version) ? version : 0,
+            ModVersion = Text("mod_version"),
+            GameVersion = Text("game_version"),
+            RunSeed = Text("run_seed"),
+            StartTime = root.TryGetProperty("start_time", out var start) && start.ValueKind == JsonValueKind.Number &&
+                start.TryGetInt64(out long time) ? time : 0
+        };
+        if (!hasSchema && header.ModVersion == "" && header.GameVersion == "" && header.RunSeed == "" &&
+            header.StartTime == 0 && !root.TryGetProperty("game_mode", out _))
+        {
+            throw new JsonException("missing record header");
+        }
+        return header;
+    }
+
+    internal static bool CanReplaceActiveRun(string json)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            return document.RootElement.ValueKind == JsonValueKind.Object &&
+                TryValidateRecord(ReadActiveRunHeader(document.RootElement), out _);
+        }
+        catch (JsonException) { return false; }
+    }
+
+    private static StitchActiveRunFile? ReadActiveRunFile(string path, string key, SerializableRun save,
+        int act, SerializableRelicGrabBag? savedBag, ulong? playerSeed, out RecordNotice notice)
+    {
+        long startTime = save.StartTime;
         notice = RecordNotice.None;
         try
         {
-            var file = JsonSerializer.Deserialize<StitchActiveRunFile>(File.ReadAllText(path), JsonOptions);
-            // Let the version gate report incompatibility even when a future
-            // format has different fields. Never restore a backup over it.
-            if (file != null && !string.IsNullOrWhiteSpace(file.RunSeed) && !TryValidateRecord(file, out _))
+            using var document = JsonDocument.Parse(SeedFileStore.Read(path));
+            var root = document.RootElement;
+            var header = ReadActiveRunHeader(root);
+            if ((!string.IsNullOrWhiteSpace(header.RunSeed) && header.RunSeed != key) ||
+                (header.StartTime > 0 && header.StartTime != startTime))
             {
-                return file;
+                notice = RecordNotice.Mismatch;
+                return null;
+            }
+            // Return the version evidence even if we cannot decode the writer's modes or snapshot.
+            if (!TryValidateRecord(header, out _))
+            {
+                return header;
+            }
+
+            GameMode? storedMode = root.TryGetProperty("game_mode", out var field)
+                ? field.Deserialize<GameMode?>(JsonOptions) : null;
+            if (storedMode is { } value && !Enum.IsDefined(value))
+            {
+                throw new JsonException("unknown game mode");
+            }
+            if (storedMode == null && ModHealth.TryParseVersion(header.ModVersion, out int major,
+                out int minor, out int patch) && major == 1 && (minor > 0 || patch >= 5))
+            {
+                throw new JsonException("missing game mode");
+            }
+            if ((storedMode ?? GameMode.Standard) != save.GameMode)
+            {
+                notice = RecordNotice.Mismatch;
+                return null;
+            }
+
+            // Zero is usable only when both sides lack a timestamp.
+            var file = root.Deserialize<StitchActiveRunFile>(JsonOptions);
+            // A current full stitch whose declared seed contradicts the
+            // game's RNG must still be refused, even with a readable backup.
+            if (file?.Results is { Length: ActCount } outcomes && act is 1 or 2 &&
+                FollowsActSeed(outcomes[act]) && file.Inputs is { Length: ActCount } inputs &&
+                !string.IsNullOrWhiteSpace(act == 1 ? file.Act2 : file.Act3) &&
+                inputs[act] is string input && SeedHelper.CanonicalizeSeed(input) != (act == 1 ? file.Act2 : file.Act3) &&
+                !MatchesPlayerSeed(file, outcomes, act, playerSeed))
+            {
+                notice = RecordNotice.Mismatch;
+                return null;
             }
             if (file == null || string.IsNullOrWhiteSpace(file.RunSeed) ||
                 (string.IsNullOrWhiteSpace(file.Act2) && string.IsNullOrWhiteSpace(file.Act3)) ||
                 (!string.IsNullOrEmpty(file.Act1) && file.Act1 != file.RunSeed) ||
-                file.StartTime < 0 || !ValidResults(file))
+                file.StartTime < 0 || file.StartTime != startTime ||
+                !SelectSavedProgress(file, save, act) || !ValidResults(file, root, act, savedBag))
             {
                 throw new JsonException("missing or inconsistent act data");
             }
@@ -443,6 +646,13 @@ internal static partial class StitchState
         {
             notice = RecordNotice.Missing;
         }
+        catch (Exception e) when (SeedFileStore.IsBusy(path, e))
+        {
+            // The unreadable primary might belong to another run or version.
+            // Do not treat an exclusive lock as evidence of corruption.
+            notice = RecordNotice.Busy;
+            Warn($"[StitchtheSpire2] seed record is in use: {e.Message}");
+        }
         catch (Exception e)
         {
             notice = RecordNotice.Corrupt;
@@ -451,29 +661,18 @@ internal static partial class StitchState
         return null;
     }
 
-    private static void WriteJson<T>(string path, T payload)
-    {
-        Directory.CreateDirectory(Dir);
-        string json = JsonSerializer.Serialize(payload, JsonOptions);
-
-        // Write next to the target first so a killed process cannot leave a
-        // half-written seed file behind.
-        string temp = path + ".tmp";
-        File.WriteAllText(temp, json);
-        File.Move(temp, path, overwrite: true);
-    }
+    private static void WriteJson<T>(string path, T payload) =>
+        SeedFileStore.Write(path, JsonSerializer.Serialize(payload, JsonOptions));
 
     private static void TryDelete(string path)
     {
         try
         {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
+            SeedFileStore.Write(path, null);
         }
         catch (Exception e)
         {
+            SetNotice(RecordNotice.WriteFailed, CurrentRun);
             Warn($"[StitchtheSpire2] could not delete {Path.GetFileName(path)}: {e.Message}");
         }
     }

@@ -5,9 +5,12 @@
 Choose a seed for each act of Slay the Spire 2. Under **Singleplayer → Custom**,
 select **Standard** or **Dread**. Offline tests used the game assemblies from v0.115.0.
 
-**v1.0.5** adds Dread support. Each act's boss determines its Dominion
-under the game's usual rules. The readout and Run History now show the seed
-without a result label. See the [upgrade notes](docs/RELEASE-1.0.5.md).
+**v1.1.0** lets you carry random streams across acts and avoid repeat
+Ancients. Stitched runs started in v1.0.x keep the old settings when you
+continue them (Reset each act, repeat Ancients allowed). If you might switch back,
+back up your game save and [seed files](#seed-files) before you continue.
+Older versions can't read the active record once v1.1.0 rewrites it.
+See the [upgrade notes](docs/RELEASE-1.1.0.md).
 
 **To install manually**, close the game, extract the ZIP into the game's
 mods folder, then launch the game and enable the mod. If you're upgrading,
@@ -17,18 +20,19 @@ keep your saves and mod data.
 
 | Panel | What happens when you start |
 |---|---|
-| **Expanded (arrow down)** | You get three fields. Leave ACT1 blank for a random run seed. Leave ACT2 or ACT3 blank to use the run seed for that act. |
+| **Expanded (arrow down)** | The game picks a random run seed if ACT1 is empty or contains only spaces. Leave ACT2 or ACT3 blank to use the run seed for that act. |
 | **Collapsed (arrow up)** | The original seed field stays in place. The game uses one seed for the whole run and ignores the hidden ACT2 and ACT3 fields. |
 
-For example, enter **1** for ACT1 and **19** for ACT2. Leave **ACT3 blank**.
-You start on seed 1. With a full switch, Act 2 uses seed 19's map,
-event pool, normal and elite encounters, boss and Ancient. Act 3 returns
-to seed 1.
+For example, enter **1** for ACT1 and **19** for ACT2. With a full switch,
+Act 2 uses seed 19's map, event pool, normal and elite encounters, boss
+and Ancient. With the default settings, your ACT3 entry determines what
+happens next.
 
-When the seed switches, the run and player random number generators (RNGs)
-restart from that seed. Shops and rewards draw from the relics still
-available in this run, in the new seed's order. You keep the relics you've
-collected and the reward odds you've built up.
+* **19** gives you seed 19's Act 3 rooms. The run and player random
+  streams pick up where Act 2 ended, as do your remaining relic queues.
+* **Blank or 1** takes you back to seed 1. Its streams resume where you
+  left them at the end of Act 1. The mod uses the relic order it saved
+  then to sort the relics still available to you.
 
 Stitching starts only if the panel is open and you've filled in ACT2 or
 ACT3. Collapsing the panel keeps your entries for this session. When you
@@ -42,9 +46,28 @@ runs started outside Custom Mode, including regular Dread runs, are unaffected.
 
 [Find each act's seed](#run-history) · [Back up a save](#seed-files) · [Troubleshoot stitching](#where-to-look-first-if-it-does-not-stitch)
 
+## Settings
+
+Expand the panel and select **Settings** beside the arrow. Press the
+numbered button under **Random streams** to cycle through the three modes.
+Changes save immediately. Select **Back** to return to your seeds. Each
+run keeps the settings it started with, even after you load a save.
+
+| Random streams | Consecutive acts with the same seed | Return to the run seed after switching away |
+|---|---|---|
+| Continue and restore (default) | Keep going | Resume from the saved position |
+| Continue on same seed | Keep going | Restart the streams |
+| Reset each act (v1.0.x) | Restart for each explicitly seeded act | Restart the streams |
+
+**Avoid repeat Ancients** is off by default. Turn it on to replace a
+shared Ancient that already appeared in this run, even if ACT3 is blank.
+The mod picks an eligible Ancient you haven't seen this run and leaves
+the rest of the act intact. If none qualifies, the original stays.
+Replacing an Ancient can change your choices and how the run plays out.
+
 ## How it works
 
-**Maps** use a separate RNG stream for each act. The game names the
+**Maps** use a separate random number generator (RNG) stream for each act. The game names the
 stream after the act number.
 
 ```csharp
@@ -75,13 +98,19 @@ The mod replays the start of the run on temporary copies of the acts.
 At the start of a stitched run, the mod also replays the run seed and
 compares each act with the rooms the game just generated.
 
-The mod resets the run's **RNG streams** in place with
+When starting fresh on a seed, the mod resets the run's **RNG streams**
+in place with
 `Rng.LoadFromSerializable(new Rng(base, name).ToSerializable())` so
 existing references stay valid.
 It resets each player's streams with `Player.InitializeSeed(SEEDN)`, then
-restores the accumulated card rarity and potion drop adjustments. If the
-room switch fails, the mod restores the original rooms and RNG state.
-Only the map uses the act's seed.
+restores the accumulated card rarity and potion drop adjustments.
+
+With **Continue and restore**, the mod snapshots the run and player
+streams just before switching away from the run seed in Act 2. Returning
+to that seed restores the streams. You keep your current card rarity and
+potion drop odds and everything you gained or spent in Act 2. If the
+room switch fails, only the map uses the requested seed. The mod keeps
+the original rooms and tries to return to the run seed if needed.
 
 **Shops and relic rewards** draw from the same `Player.RelicGrabBag`.
 The game fills it once per run. `RunManager.InitializeNewRun` uses the
@@ -93,14 +122,14 @@ draw from the **back** (`RelicFactory.PullNextRelicFromFront` /
 chooses the rarity for each slot. Resetting `PlayerRng.Shops` alone would
 leave the shop drawing from the back of SEED1's queue.
 
-The mod sorts the remaining relics of each rarity into the order the
-replay produced. It skips non-stackable relics you own, previous offers
+When starting fresh on a seed, the mod sorts the remaining relics of each
+rarity into the order the replay produced. It skips non-stackable relics you own, previous offers
 and lost relics. Anything a modifier removed stays out of the pool. For
 example, Deadly Events keeps Juzu Bracelet out of later acts.
 
-If Act 2 switched seeds and ACT3 is blank, the mod sorts the remaining
-relics back into the run seed's order. Treasure chests keep using the
-shared bag.
+Continuing on the same seed leaves the queues alone. Restoring a snapshot
+uses the saved order without putting consumed relics back. Treasure
+chests keep using the shared bag, which the mod leaves untouched.
 
 **The root seed** (`RunRngSet.Seed`) affects monster groups, event outcomes
 and monster AI. The property is read-only, so the mod writes to its backing
@@ -121,8 +150,8 @@ at startup.
   reflection. It disables itself if the backing field for `RunRngSet.Seed`
   is missing, has a type other than `ulong` or can't be written. This
   prevents maps and rooms from switching while events, monster groups
-  and AI still use the run seed. If the optional `RunManager._startTime`
-  field is missing, Continue matches the primary record by mode and seed.
+  and AI still use the run seed. Continue can match the primary record by
+  mode and seed alone only when both the save and the record lack a start time.
 * **Game version.** Offline tests used **v0.115.0**. Newer builds trigger
   a warning and still go through the hook and field checks. Older builds
   disable the mod and display the banner.
@@ -160,25 +189,35 @@ leaves profile 1's records alone.
 | File | Kept for | Contents |
 |---|---|---|
 | `run_seeds.json` | One session | A copy of the three fields, updated after every edit. |
-| `active_run<N>.json` | One run per profile | Versions, game mode, run seed, start time, starting region choice, replay check, original inputs and per-act results. |
+| `active_run<N>.json` | One run per profile | Versions, game mode, run seed, start time, starting region choice, replay check, original inputs, per-act results, settings for this run and the snapshot of streams and relic order when needed. |
 | `active_run<N>.backup.json` | One run per profile | A second copy when the start time is known. Winning or abandoning the run removes both copies. |
 | `history_seeds<N>.json` | Latest 300 entries per profile | Game mode, map seeds, original inputs and per-act results for finished runs, indexed by start time. |
-| `settings.json` | Across sessions | Whether the panel was open or closed. |
+| `settings.json` | Across sessions | Panel visibility, random stream mode and the repeat Ancient preference for new runs. |
 
 Closing the window, pressing Alt+F4 or choosing Quit from the main menu
 clears `run_seeds.json`. After a crash, the next launch clears the file
 before filling in any fields. Clearing the fields leaves the active run intact.
 
 **When moving a save, copy both the active record and its backup.**
+Copy the matching `.pending`, `.pending.next` and numbered `.pending.*`
+files too. Keep the original file's modification time. If another
+program locks the record and all its pending files, the mod saves the
+change in a new numbered file in the same folder. It retries in the
+background. After a forced quit, Continue reads the latest saved change.
+If the panel says **Record in use**, close the program holding the file
+and reload the save.
+
 Continue checks the versions, game mode, run seed and start time. Records
-from earlier releases without a mode count as Standard. In Acts 2 and 3
-it also checks the player's RNG seed. The mod tries the backup only if
-the primary record is missing or damaged. A primary record for another
-run or an incompatible version stops stitching.
+from before v1.0.5 without a mode count as Standard. In Acts 2 and 3
+it also checks the player's RNG seed. A matching backup can recover
+a missing or damaged record, a transition the primary missed or a
+failed room check. A primary record for another run or an incompatible
+version stops stitching.
 
 ## Semantics
 
-With the same mode, ascension, profile, unlocks and starting region rules, a full switch
+With **Avoid repeat Ancients** off and the same mode, ascension, profile,
+unlocks and starting region rules, a full switch
 reproduces the content the game generates for that act using the target seed.
 
 * **Map.** The standard map matches the same act in a fresh run.
@@ -186,8 +225,9 @@ reproduces the content the game generates for that act using the target seed.
   boss and Ancient match that run's `RoomSet`. The replay accounts for
   every draw from `UpFront`, including the relic bags. Your route, event
   conditions and past encounters still affect what you see.
-* **Shops and relic rewards.** The target seed determines the order of
-  the remaining relics. Previous offers, items you've collected or lost
+* **Shops and relic rewards.** The stream setting determines whether the
+  mod keeps, restores or rebuilds the order of the remaining relics.
+  Previous offers, items you've collected or lost
   and the card reward odds you've built up still matter.
 
 For example, when Act 2 switches to seed 19, the root seed
@@ -221,11 +261,13 @@ converted and fields you left blank. For example, if you entered `i9`,
 the label shows `19` and the tooltip includes `i9`.
 
 The mod saves each act's result in `history_seeds<N>.json` and marks
-acts you never reached as `Unplayed`. Other mods can still change the map
+acts you never reached as `Unplayed`. Snapshots stay in the active record
+and its backup. Other mods can still change the map
 after the switch.
 
 The mod looks up each run by profile and the start time in the game's
-history filename. Older seed-only records keep their original labels.
+history filename. Runs started before v1.0.4 show only the seeds because
+those versions didn't save what you typed.
 The game's history files and the display of unstitched runs stay unchanged.
 
 ## Build
@@ -243,7 +285,7 @@ You can also use the helper scripts.
 
 ```powershell
 ./scripts/build.ps1          # build
-./scripts/verify.ps1         # build + 293 offline checks
+./scripts/verify.ps1         # build + 896 offline checks
 ./scripts/package.ps1        # build + dist zip
 ```
 
@@ -292,13 +334,16 @@ match SEED2's Act 2. In Act 3, both should switch to SEED3.
 
 * `dotnet build StitchtheSpire2.csproj -c Release` completed with 0 warnings
   and 0 errors.
-* **All 293 offline checks passed** (`./scripts/verify.ps1`). The verifier
+* **All 896 offline checks passed** (`./scripts/verify.ps1`). The verifier
   loads the mod alongside the game assemblies. It compares each act's rooms
   with `RunManager.GenerateRooms()`, including the A10 second boss, and
   checks relic order and shop stock against a fresh run. It also tests
   modifier restrictions, seed files, version checks, replay results,
   backup recovery, startup checks, runtime warnings, translations and
   every Harmony binding.
+* At A0 and A10, the verifier tried 9,900 different pairs of Act 2 and
+  Act 3 seeds per difficulty. At each difficulty, 110 pairs repeated an
+  Ancient with **Avoid repeat Ancients** off. None did with it on.
 * In Dread at A10, the verifier used seeds `1 / 19 / 22` and reloaded
   the save in Act 2. Maps, rooms, both final bosses and Dominions matched
   fresh Dread runs for the corresponding seeds.
@@ -316,7 +361,7 @@ changes, profiles with few unlocks, other mods and the interface at 1080p.
 
 Published release notes are available in the project's GitHub Releases.
 
-## Known limitations (v1.0.5)
+## Known limitations (v1.1.0)
 
 * **Singleplayer only.** Multiplayer lobbies keep the original seed field.
   Ending a multiplayer run leaves the singleplayer record untouched.
@@ -325,13 +370,14 @@ Published release notes are available in the project's GitHub Releases.
 * Run History needs a record from the end of the run. If the mod was
   disabled at that point or no record exists, the game shows its usual
   history screen.
-* **A blank act uses the run seed.** For example, if ACT3 is blank, Act 3
-  returns to the opening seed. The run and player RNG streams restart
-  only if Act 2 actually switched them. A map-only Act 2 leaves those
-  streams running.
-* Restarting the streams can't reproduce the progress they'd have made
-  in a single-seed run. Rooms generated at the start stay the same,
-  but card rewards, some event outcomes and monster AI can differ.
+* **A blank act uses the run seed.** If only the map changed in Act 2,
+  a blank ACT3 leaves the original streams running in all three modes.
+  If restoring the opening streams fails, the map still uses the run
+  seed and the streams continue from the end of Act 2.
+* With **Continue and restore**, the run seed's streams stay paused while
+  Act 2 uses a different seed. In a single-seed run, those streams would
+  keep advancing. Even with the same rooms, card rewards, some event
+  outcomes and monster AI can differ.
 * A fresh run with the target seed would have used some of its relics
   during Act 1. The mod reorders what's left in your run, so individual
   shop items and rewards may differ. Chests use the shared relic bag.
@@ -339,19 +385,20 @@ Published release notes are available in the project's GitHub Releases.
 * Unlocks affect relics, events and encounters. Filling the relic bags
   also draws from `up_front`. If two profiles have unlocked different
   epochs, the same seed can produce different rooms.
-* Entering the same seed in consecutive acts restarts its RNG streams.
-  Different seeds can select the same Ancient in more than one act.
+* Different seeds can select the same Ancient. With **Avoid repeat
+  Ancients** on, a replacement can differ from the target seed's Ancient.
+  The option only applies to shared Ancients with a valid alternative.
 * Achievements, leaderboards, replays and sharing a single seed can't
   fully describe a stitched run.
 * **Backup recovery has limits.** Continue supports records from mod 1.0.x
-  on game v0.115.0 or later. The backup must match the profile, mode, run seed
-  and exact nonzero start time. If both files disappear, the save can
+  and 1.1.x on game v0.115.0 or later. The backup must match the profile,
+  mode, run seed and exact nonzero start time. If both files disappear, the save can
   look like an ordinary run in Custom Mode, especially in Act 1. In that case
   you may see no warning.
 * If a game update changes the generation order and the room check fails,
   the panel shows a warning and only maps switch seeds. Builds newer than
   v0.115.0 can run the mod but remain unverified. Older builds disable it.
-* The mod compiles against v0.115.0. A complete playthrough of 1.0.5
+* The mod compiles against v0.115.0. A complete playthrough of 1.1.0
   without console shortcuts is still on the release checklist.
 
 ## Where to look first if it does not stitch
@@ -368,7 +415,9 @@ won't return a seed.
 2. **Rooms didn't switch.** Check the rooms generated by `ActRoomReplay`
    and the result of installing them. The mod uses the game's generated
    rooms directly. It doesn't need `new RoomSet()` or `Activator`.
-3. **RNG streams didn't switch.** `RunRngSet.GetRng(...).LoadFromSerializable(...)`
+3. **RNG streams didn't switch.** Check the settings the run started with.
+   Repeating a seed keeps the streams going by default. If you expected
+   a reset, `RunRngSet.GetRng(...).LoadFromSerializable(...)`
    depends on `Rng.ToSerializable()` remaining public.
 4. **Only the map matches.** If the log says `exact room replay did not match the live run`,
    the opening room check failed. Check the order of draws from `up_front`.

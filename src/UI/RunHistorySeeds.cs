@@ -77,8 +77,9 @@ internal static class RunHistorySeeds
         }
     }
 
+    // Earlier upgrades also saved [null, Act2, Act3] in finished runs.
     private static string SeedTooltip(string seed, string?[]? inputs, int act) =>
-        inputs is { Length: StitchState.ActCount } ? $"{seed}\n{L10n.Input(inputs[act])}" : seed;
+        inputs is [not null, _, _] ? $"{seed}\n{L10n.Input(inputs[act])}" : seed;
 
     private static void AddSeedLabel(NActHistoryEntry entry, string seed, string tooltip)
     {

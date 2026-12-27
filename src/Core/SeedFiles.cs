@@ -4,6 +4,14 @@ using MegaCrit.Sts2.Core.Runs;
 
 namespace StitchtheSpire2.Core;
 
+[JsonConverter(typeof(JsonStringEnumConverter<StreamPolicy>))]
+internal enum StreamPolicy
+{
+    Reset,
+    Continue,
+    Resume
+}
+
 // Kept as names in both files so a future reordering cannot change a save.
 [JsonConverter(typeof(JsonStringEnumConverter<ActOutcome>))]
 internal enum ActOutcome
@@ -76,6 +84,29 @@ internal sealed class StitchActiveRunFile
     [JsonPropertyName("game_mode")]
     public GameMode? Mode { get; set; }
 
+    // Records written before 1.1 have no options and retain the old rules.
+    [JsonPropertyName("stream_policy")]
+    public StreamPolicy? Policy { get; set; }
+
+    [JsonPropertyName("avoid_repeat_ancients")]
+    public bool? AvoidRepeatAncients { get; set; }
+
+    [JsonPropertyName("run_seed_snapshot")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RunSeedSnapshot? Snapshot { get; set; }
+
+    [JsonPropertyName("before_backtrack")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public BacktrackCheckpoint? BeforeBacktrack { get; set; }
+
+    [JsonPropertyName("second_departure")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SecondDeparture { get; set; }
+
+    [JsonPropertyName("progress_checksum")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ProgressChecksum { get; set; }
+
     /// <summary>
     /// False when the run-start room replay self-check failed before this record
     /// was written. Continue then keeps Act 2/3 map-only instead of trusting a
@@ -92,11 +123,14 @@ internal sealed class StitchActiveRunFile
     public int? ReseededActs { get; set; }
 
     // Keep typed spelling and blanks separate from the canonical seeds.
-    // Records before 1.0.4 cannot tell how the run seed was chosen.
     [JsonPropertyName("inputs")]
     public string?[]? Inputs { get; set; }
 
+    // Before 1.0.4, records kept only canonical seeds. Upgrades use them
+    // for validation and leave slot one null when all three inputs are unknown.
     internal string?[] OriginalInputs() => Inputs ?? new string?[] { null, Act2, Act3 };
+
+    internal string?[]? HistoryInputs() => Inputs is [not null, _, _] ? Inputs : null;
 
     [JsonPropertyName("results")]
     public ActOutcome[]? Results { get; set; }
@@ -188,4 +222,10 @@ internal sealed class StitchSettingsFile
 {
     [JsonPropertyName("panel_expanded")]
     public bool PanelExpanded { get; set; } = true;
+
+    [JsonPropertyName("stream_policy")]
+    public StreamPolicy Policy { get; set; } = StreamPolicy.Resume;
+
+    [JsonPropertyName("avoid_repeat_ancients")]
+    public bool AvoidRepeatAncients { get; set; }
 }

@@ -6,6 +6,7 @@ using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Models.Dread;
 using MegaCrit.Sts2.Core.Multiplayer;
 using MegaCrit.Sts2.Core.Multiplayer.Game.Lobby;
+using MegaCrit.Sts2.Core.Nodes.Screens.CustomRun;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
 
@@ -23,6 +24,9 @@ partial class Program
     static IEnumerable<CodeInstruction> SkipDreadLogging(IEnumerable<CodeInstruction> instructions) =>
         Transpilers.MethodReplacer(instructions, AccessTools.Method(typeof(Log), nameof(Log.Info)),
             AccessTools.Method(typeof(Program), nameof(IgnoreInfo)));
+
+    static string MapSignature(RunState run) => string.Join("|", run.Act.CreateMap(run, false).GetAllMapPoints()
+        .Select(p => $"{p}:{p.PointType}:{string.Join(",", p.Children.OrderBy(c => c.ToString()))}"));
 
     static void DreadChecks(Assembly mod, string dir)
     {
@@ -69,16 +73,14 @@ partial class Program
             Call("Hooks.SavedRunHook", "AfterSavedRunLoaded", save);
             return run;
         }
-        string Map(RunState run) => string.Join("|", run.Act.CreateMap(run, false).GetAllMapPoints()
-            .Select(p => $"{p}:{p.PointType}:{string.Join(",", p.Children.OrderBy(c => c.ToString()))}"));
         bool SameAct(RunState run, RunState expected) =>
             RoomSig(run.Act.GetRoomsDebug()) == RoomSig(expected.Act.GetRoomsDebug()) &&
             run.Rng.Seed == expected.Rng.Seed &&
             run.Players[0].PlayerRng.Seed == expected.Players[0].PlayerRng.Seed &&
             run.Dominion?.Id == expected.Act.DominionBossEncounter.GetDominion().Id &&
-            Map(run) == Map(expected);
+            MapSignature(run) == MapSignature(expected);
 
-        string LobbySeed(GameMode mode, bool custom = true)
+        string LobbySeed(GameMode mode, bool custom = true, string submitted = null)
         {
             var lobby = (StartRunLobby)RuntimeHelpers.GetUninitializedObject(typeof(StartRunLobby));
             SetField(lobby, "<NetService>k__BackingField",
@@ -86,9 +88,34 @@ partial class Program
             SetField(lobby, "<LobbyListener>k__BackingField", DispatchProxy.Create<IStartRunLobbyListener, LobbyListener>());
             SetField(lobby, "<IsCustom>k__BackingField", custom);
             SetField(lobby, "<GameMode>k__BackingField", mode);
+            if (submitted != null)
+            {
+                var screen = (NCustomRunScreen)RuntimeHelpers.GetUninitializedObject(typeof(NCustomRunScreen));
+                GC.SuppressFinalize(screen);
+                SetField(screen, "_lobby", lobby);
+                AccessTools.Method(typeof(NCustomRunScreen), "OnSeedInputSubmitted")
+                    .Invoke(screen, new object[] { submitted });
+            }
             Call("Hooks.RunSetupHook", "ForceDraftAct1Seed", lobby);
             return lobby.Seed;
         }
+        var state = mod.GetType("StitchtheSpire2.Core.StitchState");
+        var drafts = (string[])AccessTools.Field(state, "DraftSeeds").GetValue(null);
+        foreach (var mode in new[] { GameMode.Standard, GameMode.Dread })
+        foreach (var (name, input, expected) in new[] {
+            ("empty", "", null), ("U+0020", " ", null), ("U+3000", "\u3000", null), ("i9", "i9", "19") })
+        {
+            State("SetDraftSeed", 0, input);
+            Check($"Custom {mode} submits ACT1 {name} as {expected ?? "null"} and preserves the draft",
+                LobbySeed(mode, submitted: input) == expected && drafts[0] == input);
+        }
+        State("SetDraftSeed", 0, " ");
+        Check("ordinary Dread and Custom Blitz keep their lobby seed on a blank draft",
+            LobbySeed(GameMode.Dread, false, "7") == "7" && LobbySeed(GameMode.Blitz, submitted: "7") == "7");
+        State("SetPanelExpanded", false);
+        Check("collapsed Custom Run keeps the lobby seed on a blank draft",
+            LobbySeed(GameMode.Standard, submitted: "7") == "7");
+        State("SetPanelExpanded", true);
         State("SetDraftSeed", 0, "i9");
         Check("Custom Dread syncs the canonical ACT1 seed on ready", LobbySeed(GameMode.Dread) == "19");
         Check("ordinary Dread and Custom Blitz ignore the ACT1 draft",
@@ -126,6 +153,7 @@ partial class Program
             SameAct(run, second) && Readout(run) == "19" && ReferenceEquals(original, run.Acts[0].GetRoomsDebug()) &&
             BagSig(run.Players[0].RelicGrabBag) == BagSig(second.Players[0].RelicGrabBag));
         var saved = SaveSnapshot(run, time);
+        CheckUpgradeFrom105(primary, backup, saved, Load);
         var loaded = Load(saved);
         Check("Dread Continue restores the act root and Dominion at A10",
             loaded.AscensionLevel == 10 && Stitched(loaded) && SameAct(loaded, second) && Readout(loaded) == "19");
@@ -185,6 +213,31 @@ partial class Program
             RoomSig(run.Act.GetRoomsDebug()) == last && run.Dominion?.Id == run.Act.DominionBossEncounter.GetDominion().Id);
         State("OnRunEnded", true, false, run);
         Check("Dread victory clears both seed records", !File.Exists(primary) && !File.Exists(backup));
+
+        var resume = Enum.Parse(mod.GetType("StitchtheSpire2.Core.StreamPolicy"), "Resume");
+        State("SetDraftSeed", 1, "4");
+        State("SetDraftSeed", 2, "2");
+        RunState DreadWithRepeatOption(bool enabled)
+        {
+            State("SetOptions", resume, enabled);
+            var current = GeneratedRun("1", 10, mode: GameMode.Dread);
+            Dread(current).OnRunCreated(current);
+            State("BeginRun", current);
+            Enter(current, 1);
+            current = Load(SaveSnapshot(current, time));
+            Enter(current, 2);
+            return current;
+        }
+        var control = DreadWithRepeatOption(false);
+        string controlMap = MapSignature(control);
+        var replacement = DreadWithRepeatOption(true);
+        Check("Dread A10 avoids repeated DARV without changing the map, double boss or Dominion",
+            control.Act.Ancient.Id.Entry == "DARV" && replacement.Act.Ancient.Id != control.Act.Ancient.Id &&
+            controlMap == MapSignature(replacement) && control.Act.BossEncounter.Id == replacement.Act.BossEncounter.Id &&
+            control.Act.HasSecondBoss && control.Act.SecondBossEncounter.Id == replacement.Act.SecondBossEncounter.Id &&
+            control.Dominion != null && control.Dominion.Id == replacement.Dominion?.Id);
+        State("OnRunEnded", true, false, replacement);
+        State("SetOptions", resume, false);
         State("ClearDraft");
         SetField(RunManager.Instance, "_startTime", 0L);
         SetField(RunManager.Instance, "<State>k__BackingField", null);

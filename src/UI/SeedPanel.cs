@@ -20,7 +20,7 @@ namespace StitchtheSpire2.UI;
 /// leak into a vanilla run. In a multiplayer lobby the box is forced collapsed
 /// and the arrow is hidden. Normal runs never see this panel either way.
 /// </summary>
-internal static class SeedPanel
+internal static partial class SeedPanel
 {
     private const string PanelName = "StitchSeedPanel";
     private const string BoxName = "StitchSeedBox";
@@ -310,6 +310,7 @@ internal static class SeedPanel
         Control host = left ?? (Control)screen;
         host.AddChild(panel);
         host.AddChild(toggle);
+        AddOptions(screen, host, panel, box, nativeLabel);
 
         // 1.0: the box is placed from the live vanilla seed row and follows it
         // on every resize instead of hardcoding the 520/529 offsets that only
@@ -342,23 +343,7 @@ internal static class SeedPanel
             MouseDefaultCursorShape = Control.CursorShape.PointingHand
         };
 
-        CopyLabelStyle(styleLabel, toggle);
-        toggle.AddThemeFontSizeOverride("font_size", 22);
-
-        var gold = new Color(0.9372549f, 0.78431374f, 0.31764707f);
-        toggle.AddThemeColorOverride("font_color", gold);
-        toggle.AddThemeColorOverride("font_hover_color", gold);
-        toggle.AddThemeColorOverride("font_pressed_color", gold);
-        toggle.AddThemeColorOverride("font_focus_color", gold);
-
-        toggle.AddThemeStyleboxOverride("normal",
-            ToggleBox(new Color(0f, 0f, 0f, 0.55f), new Color(gold, 0.35f), 1));
-        toggle.AddThemeStyleboxOverride("hover",
-            ToggleBox(new Color(0f, 0f, 0f, 0.7f), new Color(gold, 0.8f), 1));
-        toggle.AddThemeStyleboxOverride("pressed",
-            ToggleBox(new Color(gold, 0.18f), new Color(gold, 1f), 2));
-        toggle.AddThemeStyleboxOverride("focus",
-            ToggleBox(new Color(0f, 0f, 0f, 0f), new Color(gold, 0.9f), 2));
+        StyleButton(toggle, styleLabel, 22);
 
         // The game's own tiny arrow, rotated a quarter turn: down means "expand
         // this box", up means "put it away". No text on the button.
@@ -452,6 +437,12 @@ internal static class SeedPanel
         Label? act1Label = screen.GetNodeOrNull<Label>("%SeedLabel");
         Button? toggle = (left ?? (Control?)screen)?.GetNodeOrNull<Button>(ToggleName);
         Control? dropdown = screen.GetNodeOrNull<Control>("%GameModeDropdownContainer");
+        if ((left ?? screen).GetNodeOrNull<Button>(OptionsButtonName) is Button options)
+        {
+            options.ButtonPressed = false;
+            options.Visible = expanded && ModHealth.Usable && screen is NCustomRunScreen custom &&
+                StitchState.SupportsLobby(custom.Lobby);
+        }
 
         if (panel == null || hbox == null || box == null || act1 == null || act1Label == null)
         {
@@ -711,6 +702,10 @@ internal static class SeedPanel
             toggle.Position = new Vector2(
                 target.X + PanelWidth - ToggleWidth,
                 target.Y - ToggleHeight - 6f);
+            if (host.GetNodeOrNull<Button>(OptionsButtonName) is Button options)
+            {
+                options.Position = toggle.Position - new Vector2(options.Size.X + 6f, 0);
+            }
         }
     }
 
@@ -944,6 +939,7 @@ internal static class SeedPanel
         }
 
         RewireToggleOrTop(toggle, act1, dropdown);
+        WireOptions(screen, toggle, dropdown, buttons, act1);
     }
 
     /// <summary>

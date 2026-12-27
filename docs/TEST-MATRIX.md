@@ -1,11 +1,11 @@
-# 1.0.5 test matrix
+# 1.1.0 test matrix
 
-Before tagging `1.0.5`, run **21 required cases** on **Slay the Spire 2
-v0.115.0**. Use the release build for 20 cases and a fault-injection build
+Before tagging `1.1.0`, run **25 required cases** on **Slay the Spire 2
+v0.115.0**. Use the release build for 24 cases and a fault-injection build
 for #24. Cases #13 and #14 are optional. Newer game builds are unverified.
 The startup guard disables the mod on older builds.
 
-The 23 rows keep the original case numbers. A plus sign joins two cases
+The 27 rows keep the original case numbers. A plus sign joins two cases
 that now share one result. For separate rows that use the same run or
 save, record each result independently. Mark a merged case as passed
 only after checking both parts.
@@ -17,7 +17,7 @@ and filter for `[StitchtheSpire2]`.
 
 | Log line | Meaning |
 |---|---|
-| `health: ok (game v0.115.0, mod 1.0.5)` | Startup guard passed. |
+| `health: ok (game v0.115.0, mod 1.1.0)` | Startup guard passed. |
 | `health: degraded (…)` | Only cosmetic patches are missing; stitching still works. |
 | `health: disabled (…)` / `disabled: …` | The mod refused to run. The Custom Mode screen shows the banner. |
 | `exact room replay verified against the run's own seed in N ms` | Self-check passed at run start. |
@@ -25,6 +25,8 @@ and filter for `[StitchtheSpire2]`.
 | `stitching act N from SEED` | Act N is being stitched. |
 | `act N rooms ready (boss …, ancient …)` | Rooms installed. |
 | `act N root seed -> SEED` | Root seed switched. |
+| `act N continues streams from SEED` | The new rooms use the same seed as the previous act. Its streams and remaining relic order carry over. |
+| `act N repeated Ancient … -> …` | The mod replaced a repeated shared Ancient. |
 | `act N relic queue -> SEED (M relics)` | The player's relic queue was replaced with that seed's, so shops and relic rewards follow the act. |
 | `keeping previous relic queue` or `no relic queue replay` | Shops and rewards keep the previous queue. |
 | `active run record recovered from backup` | Continue verified a matching backup and restored it. |
@@ -32,6 +34,9 @@ and filter for `[StitchtheSpire2]`.
 | `active run record refused: …` | Continue rejected the saved seed record. Saved state remains in place and further stitching stops. |
 
 ## Matrix
+
+Unless a case says otherwise, select **Continue and restore** and turn
+**Avoid repeat Ancients** off. Use the same unlocks for comparisons.
 
 ### Standard runs · release build
 
@@ -89,7 +94,22 @@ Start a separate run from each Dread menu entry.
 | 18 | Fixed first region | Choose Overgrowth explicitly with `1 / 19` and Continue in Act 1. Repeat with a forced first discovery, using the profile from #9 if eligible. | Both records set `fixed_first_act`. Each Act 2 matches a seed 19 run with the same first region fixed. |
 | 20 | Deadly Events | Use `1 / 48 / blank` with Deadly Events. Inspect the player relic queue in the Act 2 and 3 saves. Keep the history entry for #16 + #23. | Juzu Bracelet remains absent from both queues, shops and common relic rewards. |
 | 10 | Another mod loaded | Enable RitsuLib or another mod you normally use and start a stitched run. | Health is `ok` or `degraded`. All required hooks load, the rooms match and no mod exception appears. |
-| 27 | Upgrade from 1.0.4 | Continue a stitched Standard save from 1.0.4. Open an older history entry and reuse it for #16 + #23. | The active record gains `"game_mode": "Standard"`. Its act seeds and the older history labels remain intact. |
+| 27 | Upgrade from 1.0.x | Use copies of two stitched saves, Standard from 1.0.4 and Dread from 1.0.5. In 1.1.0, Continue each run, quit and reload it. Open an older history entry and reuse it for #16 + #23. | Both active records show `"mod_version": "1.1.0"`, `"stream_policy": "Reset"` and `"avoid_repeat_ancients": false`. The Standard record gains `"game_mode": "Standard"` and the Dread record keeps `"game_mode": "Dread"`. Both runs retain their act seeds and the older history labels remain intact. |
+
+### Settings and act transitions · release build
+
+Use a fully unlocked profile with random Act 1 selection for #29–31.
+Save the log before restarting. For #30, compare the same named run and
+player streams in the game save and the mod's `run_seed_snapshot`. Pick
+streams that advanced in Act 1 and take the Act 3 save before combat or
+shopping. Account for any draws made on entering the act.
+
+| ID | Case | Steps | Pass |
+|---|---|---|---|
+| 28 | Settings | Start with fresh mod settings. Expand the panel and click **Settings** left of the arrow. Cycle through the three policies, toggle **Avoid repeat Ancients** and return to the seed fields. Check both Chinese locales and restart the game. | The initial choices are **Continue and restore** and **Off**. The policy cycles through **Reset each act**, **Continue on same seed** and **Continue and restore**. Hints follow the selection. The choices survive a restart and the seed draft clears. |
+| 29 | Adjacent repeats | Play `1 / 19 / 19` under all three policies. Inspect the Act 3 log and compare rooms with a seed 19 run. | All three use seed 19's Act 3 rooms. Reset logs a root switch and relic reorder. Both other policies log `act 3 continues streams from 19` with no new relic queue. |
+| 30 | Return to the opening seed | Play `1 / 19 / blank` under each policy. Save in Act 2, change the lobby preferences and Continue. Repeat with `1 / 19 / 1`. Inspect both seed records and the Act 3 save. | Both inputs return to seed 1 under the original policy. Only `Resume` stores the snapshot in both records and resumes the saved streams and remaining relic order. The other two restart seed 1. Relics consumed in Act 2 stay out. |
+| 31 | Repeated shared Ancient | Play `1 / 4 / 2` with avoidance off and on. Repeat with `2 / 4 / blank`. Save and Continue in Acts 2 and 3. Compare the maps, encounters and bosses before choosing the Act 3 reward. | With DARV unlocked and repeated in the control run, only the second DARV changes. Both inputs give the same replacement. Reloading preserves it. The other generated rooms and map match the control. |
 
 ### Interface and history · release build
 
@@ -136,15 +156,15 @@ and event pools all matched.
 
 ## Release checklist
 
-- [ ] All 20 release-build rows pass, including both parts of each merged case.
+- [ ] All 24 release-build rows pass, including both parts of each merged case.
 - [ ] #24 passes on the fault-injection build.
 - [ ] The three saved histories match their replays.
 - [ ] No `did not match`, `unavailable`, `refused`, `disabled:` or mod exception
       in any session that was supposed to work.
 - [ ] `dotnet build StitchtheSpire2.csproj -c Release` is 0 warnings / 0 errors.
 - [ ] Offline checks: `./scripts/verify.ps1` (or `cd tests/Verify && dotnet run -c Release`)
-      prints `ALL CHECKS PASSED` (293 checks).
-- [ ] `StitchtheSpire2.json` version is `1.0.5` and its description is present.
-- [ ] `./scripts/package.ps1` produced `dist/StitchtheSpire2-1.0.5.zip`, containing dll + json + `README.md` +
+      prints `ALL CHECKS PASSED` (896 checks on Windows).
+- [ ] `StitchtheSpire2.json` version is `1.1.0` and its description is present.
+- [ ] `./scripts/package.ps1` produced `dist/StitchtheSpire2-1.1.0.zip`, containing dll + json + `README.md` +
       `README.zh-CN.md` + `LICENSE` + `docs/TEST-MATRIX.md` + `docs/WORKSHOP.md` +
-      `docs/ARCHITECTURE.md` + `docs/RELEASE-1.0.5.md`.
+      `docs/ARCHITECTURE.md` + `docs/RELEASE-1.1.0.md`.

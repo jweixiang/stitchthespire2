@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Entities.Relics;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Runs.History;
@@ -9,28 +10,43 @@ using MegaCrit.Sts2.Core.Runs.History;
 namespace StitchtheSpire2.Core;
 
 /// <summary>
-/// In singleplayer the live bag determines eligibility. Only the order comes
-/// from replay. This preserves modifier exclusions and draws that never appear
-/// in RelicChoices without running modifier initialization a second time.
+/// The live bag determines eligibility. A replay or snapshot supplies the
+/// order, preserving modifier exclusions and draws missing from RelicChoices.
 /// </summary>
 internal static class RelicBagStitch
 {
     public static int TryInstall(RunState run, ActRoomReplayResult replay, out string reason)
     {
-        reason = "";
-        if (run.Players.Count != 1 || replay.PlayerBags.Count != 1)
+        if (replay.PlayerBags.Count != 1)
         {
-            reason = "expected one live and one replayed player queue";
+            reason = "expected one replayed player queue";
             return -1;
         }
 
         try
         {
-            Player player = run.Players[0];
+            return TryInstallOrder(run, CaptureOrder(replay.PlayerBags[0]), out reason);
+        }
+        catch (Exception e)
+        {
+            reason = e.Message;
+            return -1;
+        }
+    }
+
+    internal static Dictionary<RelicRarity, string[]> CaptureOrder(RelicGrabBag bag) =>
+        bag.ToSerializable().RelicIdLists.ToDictionary(pair => pair.Key,
+            pair => pair.Value.Select(id => id.ToString()).ToArray());
+
+    internal static int TryInstallOrder(RunState run, Dictionary<RelicRarity, string[]> target, out string reason)
+    {
+        reason = "";
+        try
+        {
+            Player player = run.Players.Single();
             RelicGrabBag live = player.RelicGrabBag;
             var original = live.ToSerializable();
             var ordered = live.ToSerializable();
-            var target = replay.PlayerBags[0].ToSerializable().RelicIdLists;
             var excluded = RelicsToKeepOut(run, player);
             if (ordered.RelicIdLists.Count == 0 || target.Count == 0)
             {
@@ -41,20 +57,25 @@ internal static class RelicBagStitch
             int installed = 0;
             foreach (var (rarity, ids) in ordered.RelicIdLists)
             {
-                // Preserve multiplicity and any mod-added relics that the
-                // replay cannot rank. OrderBy is stable for equal ranks.
-                var ranks = new Dictionary<ModelId, int>();
+                ids.RemoveAll(excluded.Contains);
                 if (target.TryGetValue(rarity, out var queue))
                 {
-                    for (int i = 0; i < queue.Count; i++)
+                    // Each occurrence takes its own position. Extra or unknown
+                    // relics keep their relative order at the end of the bag.
+                    var ranks = new Dictionary<string, Queue<int>>();
+                    for (int i = 0; i < queue.Length; i++)
                     {
-                        ranks.TryAdd(queue[i], i);
+                        if (!ranks.TryGetValue(queue[i], out var positions))
+                        {
+                            ranks[queue[i]] = positions = new Queue<int>();
+                        }
+                        positions.Enqueue(i);
                     }
+                    var sorted = ids.OrderBy(id => ranks.TryGetValue(id.ToString(), out var positions) &&
+                        positions.TryDequeue(out int rank) ? rank : int.MaxValue).ToArray();
+                    ids.Clear();
+                    ids.AddRange(sorted);
                 }
-                ids.RemoveAll(excluded.Contains);
-                var sorted = ids.OrderBy(id => ranks.GetValueOrDefault(id, int.MaxValue)).ToArray();
-                ids.Clear();
-                ids.AddRange(sorted);
                 installed += ids.Count;
             }
 

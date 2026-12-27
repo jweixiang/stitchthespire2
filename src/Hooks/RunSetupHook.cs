@@ -108,15 +108,11 @@ internal sealed class RunSetupHook : ModHook
         }
 
         string draft = StitchState.DraftSeeds[0];
-        if (string.IsNullOrWhiteSpace(draft))
-        {
-            return;
-        }
-
-        string seed = SeedHelper.CanonicalizeSeed(draft);
+        // Only null asks the lobby to roll a seed. Whitespace would canonicalize to "".
+        string? seed = string.IsNullOrWhiteSpace(draft) ? null : SeedHelper.CanonicalizeSeed(draft);
         if (!string.Equals(__instance.Seed, seed, StringComparison.Ordinal))
         {
-            ModLog.Info($"[StitchtheSpire2] applying ACT1 seed '{seed}' to the Custom Run lobby");
+            ModLog.Info($"[StitchtheSpire2] applying ACT1 seed '{seed ?? "random"}' to the Custom Run lobby");
             __instance.SetSeed(seed);
         }
     }

@@ -28,6 +28,8 @@ using MegaCrit.Sts2.Core.Unlocks;
 
 partial class Program
 {
+    const string ExpectedModVersion = "1.1.0";
+
     [ModuleInitializer]
     public static void Init()
     {
@@ -100,7 +102,7 @@ partial class Program
             string.Join(",", rooms.normalEncounters.Select(e => e.Id.ToString())),
             string.Join(",", rooms.eliteEncounters.Select(e => e.Id.ToString())),
             rooms.Boss.Id.ToString(),
-            rooms.Ancient.Id.ToString(),
+            rooms.HasAncient ? rooms.Ancient.Id.ToString() : "<none>",
             rooms.SecondBoss?.Id.ToString() ?? "-");
 
     /// <summary>
@@ -528,6 +530,9 @@ partial class Program
         var earlyTarget = GeneratedRun("19", unlocks: UnlockState.none);
         Check("low unlocks exclude the locked first region",
             early.Acts[0].Id == earlyTarget.Acts[0].Id && Computed(early, 1, "19") == Sig(earlyTarget, 1));
+        Check("Act 1 without an Ancient retains its rooms through a save and reload",
+            !early.Acts[0].GetRoomsDebug().HasAncient &&
+            Sig(early, 0) == Sig(RunState.FromSerializable(SaveSnapshot(early, 88066)), 0));
 
         var final = GeneratedRun("22", 10);
         var run = GeneratedRun("1", 10);
@@ -615,6 +620,8 @@ partial class Program
         var compute = AccessTools.Method(replay, "TryCompute");
         var previous = GeneratedRun("1");
         Begin(previous, "22");
+        previous.Rng.Shuffle.NextInt(10);
+        var openingShuffle = previous.Rng.Shuffle.ToSerializable();
         Enter(1);
         fault.Patch(compute, prefix: new HarmonyMethod(typeof(Program), nameof(FailTargetReplay)));
         try
@@ -622,9 +629,10 @@ partial class Program
             Enter(2);
             Check("failed Act 3 replay after stitched Act 2 returns to the run seed",
                 previous.Rng.Seed == one.Rng.Seed && Sig(previous, 2) == Sig(one, 2) &&
-                previous.Players[0].PlayerRng.Seed == one.Players[0].PlayerRng.Seed);
+                previous.Players[0].PlayerRng.Seed == one.Players[0].PlayerRng.Seed &&
+                previous.Rng.Shuffle.ToSerializable() == openingShuffle);
             run = GeneratedRun("1");
-            Begin(run);
+            Begin(run, "19");
             run.Rng.Shuffle.NextInt(10);
             Enter(1);
             Check("failed Act 2 computation leaves root, rooms and shuffle untouched",
@@ -635,7 +643,13 @@ partial class Program
         {
             fault.Unpatch(compute, HarmonyPatchType.All, fault.Id);
         }
+        Enter(2);
+        Check("after map-only Act 2, another 19 still switches the actual streams",
+            run.Rng.Seed == nineteen.Rng.Seed && run.Players[0].PlayerRng.Seed == nineteen.Players[0].PlayerRng.Seed &&
+            run.Rng.Shuffle.ToSerializable().counter == 0 && Sig(run, 2) == Sig(nineteen, 2));
 
+        run = GeneratedRun("1");
+        run.Rng.Shuffle.NextInt(10);
         File.WriteAllText(record, JsonSerializer.Serialize(new
         {
             schema = 1, mod_version = "1.0.2", game_version = "0.115.0",
@@ -744,6 +758,21 @@ partial class Program
         TransitionChecks(mod, active1Path);
         OutcomeChecks(mod, dataDir);
         DreadChecks(mod, dataDir);
+        StreamChecks(mod, dataDir);
+        BacktrackChecks(mod, dataDir);
+        JumpChecks(mod, dataDir);
+        AncientChecks(mod, dataDir);
+        RecordIdentityChecks(mod, dataDir);
+        RelicSnapshotChecks(mod, dataDir);
+        OccupiedFileChecks(mod, dataDir);
+        QueuedWriteChecks(mod, dataDir);
+        OrphanStageChecks(mod, dataDir);
+        StagedHistoryChecks(mod, dataDir);
+        PendingConflictChecks(mod, dataDir);
+        SettingsRecoveryChecks(mod, dataDir);
+        RecordRecoveryChecks(mod, dataDir);
+        ProgressChecks(mod, dataDir);
+        LegacyInputChecks(mod, dataDir);
 
         // SeedHash must produce the same base value RunRngSet does, including
         // the legacy "old..." seed format used by migrated saves.
@@ -796,6 +825,23 @@ partial class Program
         loadPersisted.Invoke(null, null);
         Check("a legacy settings key still applies", !(bool)panelExpanded.GetValue(null));
 
+        var policyType = mod.GetType("StitchtheSpire2.Core.StreamPolicy");
+        object Policy(string name) => Enum.Parse(policyType, name);
+        bool Preferences(string policy, bool unique) =>
+            AccessTools.Property(stitchType, "PreferredPolicy").GetValue(null).ToString() == policy &&
+            (bool)AccessTools.Property(stitchType, "PreferUniqueAncients").GetValue(null) == unique;
+        Check("legacy settings use Resume and keep Ancient selection off for new runs", Preferences("Resume", false));
+        var setOptions = AccessTools.Method(stitchType, "SetOptions");
+        setOptions.Invoke(null, new object[] { Policy("Continue"), true });
+        AccessTools.Method(stitchType, "PersistSettings").Invoke(null, null);
+        setOptions.Invoke(null, new object[] { Policy("Reset"), false });
+        loadPersisted.Invoke(null, null);
+        Check("saved stream and Ancient settings survive startup with the panel collapsed",
+            Preferences("Continue", true) && !(bool)panelExpanded.GetValue(null));
+        File.WriteAllText(settingsPath, """{"stream_policy":"Unknown","avoid_repeat_ancients":1}""");
+        loadPersisted.Invoke(null, null);
+        Check("invalid option values keep the defaults", Preferences("Resume", false));
+
         // Leave a normal, expanded preference behind: later checks call
         // LoadPersisted again and expect the panel to be expanded.
         setExpanded.Invoke(null, new object[] { true });
@@ -826,13 +872,13 @@ partial class Program
         Check("run record keeps act2", StringProp(runFile, "act2") == s2, StringProp(runFile, "act2"));
         Check("run record keeps act3", StringProp(runFile, "act3") == s3, StringProp(runFile, "act3"));
 
-        // ---- 3c. 1.0.0 record metadata ----
+        // ---- 3c. Active record metadata ----
         Check("run record carries schema 1",
             runFile.TryGetProperty("schema", out JsonElement schemaElement) &&
             schemaElement.GetInt32() == 1,
             runFile.TryGetProperty("schema", out JsonElement schemaProbe) ? schemaProbe.ToString() : "<missing>");
         Check("run record carries the mod version",
-            StringProp(runFile, "mod_version") == "1.0.5", StringProp(runFile, "mod_version"));
+            StringProp(runFile, "mod_version") == ExpectedModVersion, StringProp(runFile, "mod_version"));
         Check("run record carries a game version field",
             runFile.TryGetProperty("game_version", out _));
 
@@ -1029,7 +1075,7 @@ partial class Program
         setDraft.Invoke(null, new object[] { 1, s2 });
         setDraft.Invoke(null, new object[] { 2, s3 });
 
-        // ---- 4c. 1.0 record versioning refuses incompatible records ----
+        // ---- 4c. Record version compatibility ----
         var modHealthType = mod.GetType("StitchtheSpire2.Core.ModHealth");
         var recordIssueProp = stitchType.GetProperty("RecordIssue",
             BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
@@ -1038,8 +1084,8 @@ partial class Program
         var modVersionField = modHealthType.GetField("ModVersion",
             BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
 
-        Check("assembly reports mod version 1.0.5",
-            (string)modVersionField.GetValue(null) == "1.0.5");
+        Check($"assembly reports mod version {ExpectedModVersion}",
+            (string)modVersionField.GetValue(null) == ExpectedModVersion);
 
         gameVersionProp.SetValue(null, "0.115.0");
 
@@ -1090,7 +1136,7 @@ partial class Program
 
         WriteRunRecord(recordSchema, "2.0.0", "0.115.0");
         AdoptStandard(schemaRunSeed);
-        Check("a record from a different mod major/minor is refused",
+        Check("a record from a different mod major version is refused",
             !(bool)tryText.Invoke(null, new object[] { schemaRun, 2, null }));
 
         WriteRunRecord(recordSchema, "1.0.0", "0.116.0");
@@ -1235,6 +1281,21 @@ partial class Program
         setLanguage.Invoke(null, new object[] { "zht" });
         Check("Traditional Chinese placeholders",
             (string)placeholder.Invoke(null, new object[] { 1 }) == "可選");
+
+        foreach (var (locale, title, names, enabled) in new[]
+        {
+            ("eng", "Settings", "Reset each act|Continue on same seed|Continue and restore", "Avoid repeat Ancients · On"),
+            ("zhs", "设置", "每幕重置|同种子延续|延续并恢复", "避免先古之民重复 · 开"),
+            ("zht", "設定", "每幕重設|同種子延續|延續並恢復", "避免先古之民重複 · 開")
+        })
+        {
+            setLanguage.Invoke(null, new object[] { locale });
+            string labels = string.Join("|", Enum.GetValues(policyType).Cast<object>()
+                .Select(value => AccessTools.Method(l10nType, "PolicyName").Invoke(null, new[] { value })));
+            Check($"{locale} has localized settings and all three stream policies",
+                (string)AccessTools.Property(l10nType, "OptionsTitle").GetValue(null) == title && labels == names &&
+                (string)AccessTools.Method(l10nType, "AncientOption").Invoke(null, new object[] { true }) == enabled);
+        }
 
         setLanguage.Invoke(null, new object[] { null });
 
@@ -1703,8 +1764,8 @@ partial class Program
         healthReset.Invoke(null, null);
 
         // ---- 12. The release manifest matches the code ----
-        Check("assembly version is 1.0.5.0",
-            mod.GetName().Version?.ToString() == "1.0.5.0",
+        Check($"assembly version is {ExpectedModVersion}.0",
+            mod.GetName().Version?.ToString() == ExpectedModVersion + ".0",
             mod.GetName().Version?.ToString() ?? "<null>");
         Check("assembly-derived mod version matches the assembly version",
             (string)modVersionField.GetValue(null) == mod.GetName().Version?.ToString(3),
