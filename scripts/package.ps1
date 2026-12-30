@@ -25,70 +25,104 @@ if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 
-$manifest = Get-Content (Join-Path $root "StitchtheSpire2.json") -Raw | ConvertFrom-Json
-$version = $manifest.version
+$version = (Get-Content -LiteralPath (Join-Path $root "StitchtheSpire2.json") -Raw | ConvertFrom-Json).version
 $dist = Join-Path $root "dist"
-$stage = Join-Path $dist "staging"
-$package = Join-Path $stage "StitchtheSpire2"
-$zip = Join-Path $dist "StitchtheSpire2-$version.zip"
+$zipName = "StitchtheSpire2-$version.zip"
+$zip = Join-Path $dist $zipName
+$release = "docs/RELEASE-$version.md"
+$notesPath = Join-Path $root $release
+$utf8 = [Text.UTF8Encoding]::new($false, $true)
+$notes = [IO.File]::ReadAllText($notesPath, $utf8)
 
-if (Test-Path $stage) {
-    Remove-Item $stage -Recurse -Force
+# The ZIP cannot contain its own digest. Both language sections link to the release.
+$pattern = [regex]::new('(?m)(?<=^\*\*SHA-256\*\* )`[a-fA-F0-9]{64}  ' + [regex]::Escape($zipName) + '`(?=\r?$)')
+if ($pattern.Matches($notes).Count -ne 2) {
+    throw "Expected two SHA-256 lines for $zipName in $release."
 }
-New-Item -ItemType Directory -Path (Join-Path $package "docs") -Force | Out-Null
+$link = "[v$version](https://github.com/jweixiang/stitchthespire2/releases/tag/v$version)"
+$files = @(
+    "StitchtheSpire2.dll", "StitchtheSpire2.json", "README.md", "README.zh-CN.md", "LICENSE",
+    "docs/TEST-MATRIX.md", "docs/WORKSHOP.md", "docs/ARCHITECTURE.md"
+)
 
-Copy-Item (Join-Path $root "bin/Release/net9.0/StitchtheSpire2.dll") $package
-Copy-Item (Join-Path $root "StitchtheSpire2.json") $package
-Copy-Item (Join-Path $root "README.md") $package
-Copy-Item (Join-Path $root "README.zh-CN.md") $package
-Copy-Item (Join-Path $root "LICENSE") $package
-Copy-Item (Join-Path $root "docs/TEST-MATRIX.md") (Join-Path $package "docs")
-Copy-Item (Join-Path $root "docs/WORKSHOP.md") (Join-Path $package "docs")
-Copy-Item (Join-Path $root "docs/ARCHITECTURE.md") (Join-Path $package "docs")
-
-# The ZIP cannot contain its own digest. Link to the release in the packaged
-# copy and fill in the actual checksum in the repository after closing the ZIP.
-$notesPath = Join-Path $root "docs/RELEASE-$version.md"
-$notes = [System.IO.File]::ReadAllText($notesPath)
-$zipName = Split-Path -Leaf $zip
-$checksumPattern = '`[a-fA-F0-9]{64}  ' + [regex]::Escape($zipName) + '`'
-$releaseLink = "[v$version](https://github.com/jweixiang/stitchthespire2/releases/tag/v$version)"
-$packagedNotes = Join-Path $package "docs/RELEASE-$version.md"
-[System.IO.File]::WriteAllText($packagedNotes, ($notes -replace $checksumPattern, $releaseLink))
-
-if (Test-Path $zip) {
-    Remove-Item $zip -Force
+# Prepare each output beside its destination. Track only files we created.
+$pending = [ordered]@{}
+function New-PackageStream([string]$target) {
+    $temp = "$target.$([guid]::NewGuid().ToString('N')).tmp"
+    $stream = [IO.File]::Open($temp, [IO.FileMode]::CreateNew)
+    $pending[$target] = $temp
+    return $stream
 }
 
-# Compress-Archive on Windows PowerShell writes backslash entry names. Build
-# the archive by hand so every path uses the zip-standard "/" separator.
-Add-Type -AssemblyName System.IO.Compression
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-$stream = [System.IO.File]::Open($zip, [System.IO.FileMode]::Create)
-$archive = New-Object System.IO.Compression.ZipArchive($stream, [System.IO.Compression.ZipArchiveMode]::Create)
+function Write-PackageText([IO.Stream]$stream, [string]$text) {
+    try {
+        $bytes = $utf8.GetBytes($text)
+        $stream.Write($bytes, 0, $bytes.Length)
+    }
+    finally { $stream.Dispose() }
+}
+
+[void][IO.Directory]::CreateDirectory($dist)
 try {
-    $base = (Resolve-Path $stage).Path
-    Get-ChildItem $stage -Recurse -File | ForEach-Object {
-        $relative = $_.FullName.Substring($base.Length + 1).Replace('\', '/')
-        [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-            $archive, $_.FullName, $relative, [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
+    $stream = New-PackageStream $zip
+    try {
+        $archive = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach ($file in $files) {
+                $source = if ($file.EndsWith(".dll")) { "bin/Release/net9.0/$file" } else { $file }
+                [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                    $archive, (Join-Path $root $source), "StitchtheSpire2/$file")
+            }
+            $entry = $archive.CreateEntry("StitchtheSpire2/$release")
+            Write-PackageText ($entry.Open()) ($pattern.Replace($notes, $link))
+        }
+        finally { $archive.Dispose() }
+    }
+    finally { $stream.Dispose() }
+
+    $hash = (Get-FileHash -LiteralPath $pending[$zip] -Algorithm SHA256).Hash.ToLowerInvariant()
+    $checksum = "$hash  $zipName"
+    Write-PackageText (New-PackageStream "$zip.sha256") "$checksum`n"
+    $updatedNotes = $pattern.Replace($notes, ('`' + $checksum + '`'))
+    if ($updatedNotes -cne $notes) {
+        Write-PackageText (New-PackageStream $notesPath) $updatedNotes
+    }
+
+    # Keep the previous files until all replacements have succeeded.
+    $published = @{}
+    $complete = $false
+    try {
+        foreach ($target in $pending.Keys) {
+            $temp = $pending[$target]
+            if ([IO.File]::Exists($target)) {
+                [IO.File]::Replace($temp, $target, "$temp.bak")
+                $published[$target] = "$temp.bak"
+            }
+            else {
+                [IO.File]::Move($temp, $target)
+                $published[$target] = $null
+            }
+        }
+        $complete = $true
+    }
+    finally {
+        foreach ($target in $published.Keys) {
+            $backup = $published[$target]
+            try {
+                if ($complete) {
+                    if ($backup) { [IO.File]::Delete($backup) }
+                }
+                elseif ($backup) { [IO.File]::Move($backup, $target, $true) }
+                else { [IO.File]::Delete($target) }
+            }
+            catch { Write-Warning "Check $target and its backup '$backup'. $_" }
+        }
     }
 }
 finally {
-    $archive.Dispose()
-    $stream.Dispose()
-}
-
-Remove-Item $stage -Recurse -Force
-
-$hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-$checksum = "$hash  $zipName"
-[System.IO.File]::WriteAllText("$zip.sha256", "$checksum`n")
-$updatedNotes = $notes -replace $checksumPattern, ('`' + $checksum + '`')
-if ($updatedNotes -cne $notes) {
-    [System.IO.File]::WriteAllText($notesPath, $updatedNotes)
+    foreach ($temp in $pending.Values) { [IO.File]::Delete($temp) }
 }
 
 Write-Host "Wrote $zip"
 Write-Host "SHA-256 $hash"
-Get-ChildItem $zip | Select-Object Name, Length, LastWriteTime
+Get-Item -LiteralPath $zip | Select-Object Name, Length, LastWriteTime

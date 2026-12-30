@@ -158,7 +158,7 @@ internal static class L10n
         Pick("Input  ", "输入　", "輸入　") + (seed switch
         {
             null => Pick("Unknown", "未知", "未知"),
-            "" => Pick("Blank", "留空", "留空"),
+            _ when string.IsNullOrWhiteSpace(seed) => Pick("Blank", "留空", "留空"),
             _ => seed
         });
 
@@ -166,6 +166,7 @@ internal static class L10n
     {
         RecordNotice.Missing => Pick("Record missing", "分幕记录缺失", "分幕記錄缺失"),
         RecordNotice.Corrupt => Pick("Unreadable record", "分幕记录损坏", "分幕記錄損壞"),
+        RecordNotice.UnexpectedAct => Pick("Unexpected act", "幕次异常", "幕次異常"),
         RecordNotice.Mismatch => Pick("Save mismatch", "分幕记录不匹配", "分幕記錄不符"),
         RecordNotice.Incompatible => Pick("Wrong version", "记录版本不兼容", "記錄版本不相容"),
         RecordNotice.RestoreFailed => Pick("Restore failed", "恢复失败", "恢復失敗"),

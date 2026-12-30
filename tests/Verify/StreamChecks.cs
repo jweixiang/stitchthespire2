@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Text.Json.Nodes;
 using HarmonyLib;
+using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Entities.Relics;
 using MegaCrit.Sts2.Core.Entities.Rngs;
 using MegaCrit.Sts2.Core.Factories;
@@ -12,7 +13,12 @@ using MegaCrit.Sts2.Core.Saves;
 
 partial class Program
 {
-    static void FailAfterStreamRestore() => throw new InvalidOperationException("injected snapshot restore failure");
+    static void FailAfterStreamChange() => throw new InvalidOperationException("injected stream change failure");
+    static bool SkipPlayerSeed() => false;
+    static void RedirectPlayerSeed(ref string __0) => __0 = "22";
+
+    static Func<ActModel, bool>? roomSetterPrefix;
+    static bool SkipLiveRoomSetter(ActModel __instance) => roomSetterPrefix?.Invoke(__instance) ?? true;
 
     static void StreamChecks(Assembly mod, string dir)
     {
@@ -23,14 +29,14 @@ partial class Program
         var policyType = mod.GetType("StitchtheSpire2.Core.StreamPolicy");
         object State(string method, params object[] args) => AccessTools.Method(state, method).Invoke(null, args);
         object Get(string name) => AccessTools.Property(state, name).GetValue(null);
-        void Options(string policy, bool unique = false) => State("SetOptions", Enum.Parse(policyType, policy), unique);
+        void Options(string policy, bool unique = false) => SetTestOptions(state, Enum.Parse(policyType, policy), unique);
         RunState Begin(string policy, string second, string third, GameMode mode = GameMode.Standard, int ascension = 0)
         {
             Options(policy);
             State("SetDraftSeed", 1, second);
             State("SetDraftSeed", 2, third);
             var run = GeneratedRun("1", ascension, mode: mode);
-            State("BeginRun", run);
+            BeginTestRun(state, run);
             return run;
         }
         void Enter(RunState run, int index)
@@ -192,6 +198,14 @@ partial class Program
                 }
             }
 
+            var late = Begin("Resume", "", "19");
+            Enter(late, 1);
+            Enter(late, 2);
+            late = Load(SaveSnapshot(late, time));
+            Check("switching for the first time in Act 3 needs no suspended opening streams",
+                (bool)State("IsStitchedRun", late) && Future(late) == Fresh("19") &&
+                Get("OpeningSnapshot") == null && !ReadJson(primary).TryGetProperty("run_seed_snapshot", out _));
+
             foreach (string policy in new[] { "Continue", "Resume", "Reset" })
             {
                 string rooms = Rooms(GeneratedRun("19"));
@@ -221,7 +235,11 @@ partial class Program
                 State("ResultFor", 1).ToString() == "Unplayed");
             Advance(ahead);
             string departure = Future(ahead);
+            var subset = AccessTools.Field(typeof(ActModel), "_sharedAncientSubset");
+            bool empty = subset.GetValue(ahead.Acts[1]) == null;
             Enter(ahead, 1);
+            Check("Act 1 Continue loads no Act 2 Ancient subset before a full stitch supplies one",
+                empty && State("ResultFor", 1).ToString() == "Full" && subset.GetValue(ahead.Acts[1]) != null);
             var secondSave = SaveSnapshot(ahead, time);
             Enter(ahead, 2);
             SetField(RunManager.Instance, "<State>k__BackingField", null);
@@ -245,9 +263,14 @@ partial class Program
             Advance(legacy);
             var oldFile = JsonNode.Parse(File.ReadAllText(primary)).AsObject();
             oldFile["mod_version"] = "1.0.5";
+            oldFile.Remove("run_id");
+            RemoveVisitFields(oldFile);
+            oldFile.Remove("plan_checksum");
+            oldFile.Remove("progress_checksum");
             oldFile.Remove("stream_policy");
             oldFile.Remove("avoid_repeat_ancients");
             File.WriteAllText(primary, oldFile.ToJsonString());
+            File.WriteAllText(backup, oldFile.ToJsonString());
             Options("Resume", true);
             legacy = Load(SaveSnapshot(legacy, time));
             Enter(legacy, 2);
@@ -271,7 +294,7 @@ partial class Program
             var fallback = Begin("Resume", "19", "");
             Advance(fallback);
             string untouched = Future(fallback);
-            AccessTools.Method(mod.GetType("StitchtheSpire2.Core.ActRoomReplay"), "SetTrustedForTest")
+            AccessTools.Method(mod.GetType("StitchtheSpire2.Core.ActRoomReplay"), "Restore")
                 .Invoke(null, new object[] { false, "stream fallback check" });
             Enter(fallback, 1);
             Enter(fallback, 2);
@@ -280,6 +303,114 @@ partial class Program
                 Future(fallback) == untouched);
 
             var faultPatch = new Harmony("stitch.verify.snapshotrollback");
+            var initialize = AccessTools.Method(typeof(Player), nameof(Player.InitializeSeed));
+            void CheckPlayerRollback(string policy, string second, string patch, bool postfix = false)
+            {
+                string label = $"{policy} 1/{second}/blank with {patch}";
+                var failed = Begin(policy, second, "");
+                Advance(failed);
+                var player = failed.Players[0];
+                var rng = player.PlayerRng;
+                var odds = player.PlayerOdds;
+                var values = odds.ToSerializable();
+                values.CardRarityOddsValue = 0.12f;
+                values.PotionRewardOddsValue = 0.70f;
+                odds.LoadFromSerializable(values);
+                string streams = Future(failed);
+                string queue = Bag(failed);
+                var openingRooms = failed.Acts[1].GetRoomsDebug();
+                var fault = new HarmonyMethod(typeof(Program), patch);
+                try
+                {
+                    if (postfix) faultPatch.Patch(initialize, postfix: fault);
+                    else faultPatch.Patch(initialize, prefix: fault);
+                    Enter(failed, 1);
+                }
+                finally
+                {
+                    faultPatch.Unpatch(initialize, HarmonyPatchType.All, faultPatch.Id);
+                }
+                Check($"{label} restores the original streams and accumulated odds",
+                    failed.Rng.Seed == new RunRngSet("1").Seed && Future(failed) == streams &&
+                    ReferenceEquals(player.PlayerRng, rng) && ReferenceEquals(player.PlayerOdds, odds) &&
+                    odds.ToSerializable().CardRarityOddsValue == 0.12f && odds.ToSerializable().PotionRewardOddsValue == 0.70f);
+                Check($"{label} keeps the opening rooms and relic queue in map-only mode",
+                    State("ResultFor", 1).ToString() == "MapOnly" && Get("OpeningSnapshot") == null &&
+                    ReferenceEquals(openingRooms, failed.Acts[1].GetRoomsDebug()) && Bag(failed) == queue);
+                var loaded = Load(SaveSnapshot(failed, time));
+                Check($"{label} resumes the map-only run with the original streams",
+                    (bool)State("IsStitchedRun", loaded) && State("ResultFor", 1).ToString() == "MapOnly" &&
+                    loaded.Rng.Seed == new RunRngSet("1").Seed && Future(loaded) == streams);
+            }
+            CheckPlayerRollback("Resume", "19", nameof(FailAfterStreamChange), postfix: true);
+            CheckPlayerRollback("Resume", "19", nameof(SkipPlayerSeed));
+            CheckPlayerRollback("Resume", "19", nameof(RedirectPlayerSeed));
+            CheckPlayerRollback("Reset", "1", nameof(SkipPlayerSeed));
+
+            void CheckRoomRollback(string setter, int index)
+            {
+                string third = index == 1 ? "" : "19";
+                string label = $"Resume 1/19/{(third == "" ? "blank" : third)} skips {setter}";
+                var run = Begin("Resume", "19", third);
+                Advance(run);
+                string streams = Future(run), queue = Bag(run);
+                if (index == 2)
+                {
+                    Enter(run, 1);
+                    Advance(run);
+                    Check($"{label} starts Act 3 from a full Act 2 switch",
+                        State("ResultFor", 1).ToString() == "Full" && run.Rng.Seed == new RunRngSet("19").Seed);
+                }
+                var player = run.Players[0];
+                var rng = player.PlayerRng;
+                var odds = player.PlayerOdds;
+                var values = odds.ToSerializable();
+                values.CardRarityOddsValue = 0.12f;
+                values.PotionRewardOddsValue = 0.70f;
+                odds.LoadFromSerializable(values);
+                var act = run.Acts[index];
+                var rooms = act.GetRoomsDebug();
+                string openingRooms = RoomSig(rooms);
+                var ancients = (List<AncientEventModel>)subset.GetValue(act);
+                var openingAncients = ancients.ToArray();
+                var method = AccessTools.Method(typeof(ActModel), setter);
+                string? roomsAtSkip = null;
+                roomSetterPrefix = candidate =>
+                {
+                    if (!ReferenceEquals(candidate, act)) return true;
+                    roomsAtSkip ??= RoomSig(candidate.GetRoomsDebug());
+                    return false;
+                };
+                try
+                {
+                    faultPatch.Patch(method, prefix: new HarmonyMethod(typeof(Program), nameof(SkipLiveRoomSetter)));
+                    Enter(run, index);
+                }
+                finally
+                {
+                    roomSetterPrefix = null;
+                    faultPatch.Unpatch(method, HarmonyPatchType.Prefix, faultPatch.Id);
+                }
+                Check($"{label} on the live act at the expected point in the room install",
+                    roomsAtSkip != null && (roomsAtSkip != openingRooms) == (setter == nameof(ActModel.SetSharedAncientSubset)));
+                Check($"{label} and keeps the original rooms and shared Ancients",
+                    ReferenceEquals(rooms, act.GetRoomsDebug()) && RoomSig(rooms) == openingRooms &&
+                    ReferenceEquals(ancients, subset.GetValue(act)) && ancients.SequenceEqual(openingAncients));
+                bool MapOnly(RunState current) =>
+                    (bool)State("IsStitchedRun", current) && State("ResultFor", index).ToString() == "MapOnly" &&
+                    current.Rng.Seed == new RunRngSet("1").Seed && Future(current) == streams && Bag(current) == queue &&
+                    RoomSig(current.Acts[index].GetRoomsDebug()) == openingRooms &&
+                    current.Players[0].PlayerOdds.ToSerializable().CardRarityOddsValue == 0.12f &&
+                    current.Players[0].PlayerOdds.ToSerializable().PotionRewardOddsValue == 0.70f;
+                Check($"{label} and falls back to the opening streams with current odds",
+                    MapOnly(run) && (index == 2 || (Get("OpeningSnapshot") == null &&
+                        ReferenceEquals(player.PlayerRng, rng) && ReferenceEquals(player.PlayerOdds, odds))));
+                Check($"{label} and preserves the map-only result on Continue", MapOnly(Load(SaveSnapshot(run, time))));
+            }
+            CheckRoomRollback(nameof(ActModel.SetRooms), 1);
+            CheckRoomRollback(nameof(ActModel.SetSharedAncientSubset), 1);
+            CheckRoomRollback(nameof(ActModel.SetSharedAncientSubset), 2);
+
             var restore = AccessTools.Method(mod.GetType("StitchtheSpire2.Core.RunSeedSnapshot"), "Restore");
             var mapCtor = AccessTools.Constructor(typeof(StandardActMap), new[] { typeof(Rng), typeof(ActModel),
                 typeof(bool), typeof(bool), typeof(bool), typeof(MapPointTypeCounts), typeof(bool) });
@@ -287,7 +418,7 @@ partial class Program
             try
             {
                 faultPatch.Patch(mapCtor, prefix: new HarmonyMethod(mapHook, "BeforeConstructor"));
-                faultPatch.Patch(restore, postfix: new HarmonyMethod(typeof(Program), nameof(FailAfterStreamRestore)));
+                faultPatch.Patch(restore, postfix: new HarmonyMethod(typeof(Program), nameof(FailAfterStreamChange)));
                 foreach (var mode in new[] { GameMode.Standard, GameMode.Dread })
                 foreach (var ascension in new[] { 0, 10 })
                     CheckRollback(mode, ascension);
@@ -325,7 +456,7 @@ partial class Program
         }
         finally
         {
-            State("OnSavedRunAbandoned");
+            ClearTestRun(mod, dir);
             State("ClearDraft");
             Options("Resume");
             SetField(RunManager.Instance, "_startTime", 0L);

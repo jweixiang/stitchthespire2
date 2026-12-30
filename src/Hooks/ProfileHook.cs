@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using HarmonyLib;
 using MegaCrit.Sts2.Core.Saves;
 using StitchtheSpire2.Core;
 
@@ -17,40 +18,22 @@ namespace StitchtheSpire2.Hooks;
 /// The official ProfileIdChanged event fires after SwitchProfileId has already
 /// written the profile file, so it is not a safe replacement here.
 /// </summary>
-internal sealed class ProfileHook : ModHook
+internal static class ProfileHook
 {
-    public override string Component => "save profile";
-
-    protected override IEnumerable<HookBinding> CreateBindings()
+    internal static IEnumerable<HookBinding> Bindings()
     {
-        yield return new HookBinding
-        {
-            Id = "SaveManager.InitProfileId",
-            PatchType = typeof(ProfileHook),
-            Critical = true,
-            ResolveTarget = () => HookPatch.Find(
-                typeof(SaveManager),
-                nameof(SaveManager.InitProfileId),
-                typeof(int?)),
-            Apply = HookPatch.Postfix(typeof(ProfileHook), nameof(AfterProfileInitialized))
-        };
+        yield return new("SaveManager.InitProfileId", critical: true,
+            static () => AccessTools.Method(typeof(SaveManager), nameof(SaveManager.InitProfileId), [typeof(int?)]),
+            postfix: static () => AfterProfileInitialized);
 
-        yield return new HookBinding
-        {
-            Id = "SaveManager.SwitchProfileId",
-            PatchType = typeof(ProfileHook),
-            Critical = true,
-            ResolveTarget = () => HookPatch.Find(
-                typeof(SaveManager),
-                nameof(SaveManager.SwitchProfileId),
-                typeof(int)),
-            Apply = HookPatch.Prefix(typeof(ProfileHook), nameof(BeforeProfileSwitch))
-        };
+        yield return new("SaveManager.SwitchProfileId", critical: true,
+            static () => AccessTools.Method(typeof(SaveManager), nameof(SaveManager.SwitchProfileId), [typeof(int)]),
+            prefix: static () => BeforeProfileSwitch);
     }
 
     private static void AfterProfileInitialized()
     {
-        StitchState.OnProfileInitialized(SaveManager.Instance.CurrentProfileId);
+        StitchState.OnProfileChanged(SaveManager.Instance.CurrentProfileId);
     }
 
     private static void BeforeProfileSwitch(int __0)

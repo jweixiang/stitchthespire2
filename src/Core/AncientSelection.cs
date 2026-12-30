@@ -12,13 +12,6 @@ namespace StitchtheSpire2.Core;
 internal static class AncientSelection
 {
     internal static void AvoidRepeat(RunState run, int actIndex, string targetSeed, ActRoomReplayResult? replay)
-        => UpdateAncient(run, actIndex, targetSeed, replay, restore: false);
-
-    internal static void RestoreOpening(RunState run, int actIndex)
-        => UpdateAncient(run, actIndex, run.Rng.StringSeed, null, restore: true);
-
-    private static void UpdateAncient(RunState run, int actIndex, string targetSeed,
-        ActRoomReplayResult? replay, bool restore)
     {
         try
         {
@@ -29,14 +22,6 @@ internal static class AncientSelection
             }
 
             ActModel act = run.Acts[actIndex];
-            if (restore)
-            {
-                replay = ActRoomReplay.TryCompute(run, actIndex, targetSeed);
-                if (replay == null)
-                {
-                    return;
-                }
-            }
             RoomSet rooms = replay?.Rooms ?? act.GetRoomsDebug();
             if (!rooms.HasAncient || act.GetType().Assembly != typeof(ActModel).Assembly ||
                 !ModelDb.ActsByIndex[actIndex].Any(a => a.Id == act.Id))
@@ -49,10 +34,6 @@ internal static class AncientSelection
             var seen = new HashSet<string>(StringComparer.Ordinal);
             for (int i = 0; i < actIndex; i++)
             {
-                if (ReferenceEquals(run, StitchState.CurrentRun) && StitchState.ResultFor(i) == ActOutcome.Unplayed)
-                {
-                    continue;
-                }
                 RoomSet previous = run.Acts[i].GetRoomsDebug();
                 if (previous.HasAncient)
                 {
@@ -65,8 +46,7 @@ internal static class AncientSelection
                 return;
             }
 
-            // A blank act keeps its original rooms. Recover its subset from
-            // the opening seed only if the saved rooms still match exactly.
+            // Only use the opening subset if the live rooms still match it.
             if (replay == null)
             {
                 if (targetSeed != run.Rng.StringSeed)
@@ -93,17 +73,6 @@ internal static class AncientSelection
                 return;
             }
 
-            if (restore)
-            {
-                // Undo only our deterministic replacement. Other mods can
-                // change the opening rooms independently of this option.
-                var live = act.GetRoomsDebug();
-                if (live.HasAncient && live.Ancient.Id == replacement.Id)
-                {
-                    live.Ancient = original;
-                }
-                return;
-            }
             rooms.Ancient = replacement;
             ModLog.Info($"[StitchtheSpire2] act {actIndex + 1} repeated Ancient {original.Id} -> {replacement.Id}");
         }

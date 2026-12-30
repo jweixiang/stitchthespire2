@@ -41,7 +41,7 @@ partial class Program
             SetField(RunManager.Instance, "_startTime", time);
             State("ClearDraft");
             State("SetPanelExpanded", true);
-            State("SetOptions", Enum.Parse(mod.GetType("StitchtheSpire2.Core.StreamPolicy"), "Resume"), false);
+            SetTestOptions(state, Enum.Parse(mod.GetType("StitchtheSpire2.Core.StreamPolicy"), "Resume"), false);
             State("SetDraftSeed", 0, "1");
             State("SetDraftSeed", 1, "19");
             State("SetDraftSeed", 2, "1");
@@ -49,7 +49,7 @@ partial class Program
             string opening = BagSig(reference.Players[0].RelicGrabBag);
             var first = RelicFactory.PullNextRelicFromFront(reference.Players[0], RelicRarity.Common).Id;
             var run = GeneratedRun("1");
-            State("BeginRun", run);
+            BeginTestRun(state, run);
             Enter(run, 1);
             var saved = SaveSnapshot(run, time);
             string good = File.ReadAllText(backup);
@@ -90,7 +90,7 @@ partial class Program
             foreach (var rarity in rarities)
             {
                 run = GeneratedRun("1");
-                State("BeginRun", run);
+                BeginTestRun(state, run);
                 var bag = run.Players[0].RelicGrabBag;
                 var depleted = bag.ToSerializable();
                 depleted.RelicIdLists[rarity].Clear();
@@ -106,7 +106,7 @@ partial class Program
             run = GeneratedRun("1");
             // Apply the real exclusion without serializing the modifier's engine state.
             ModelDb.Modifier<DeadlyEvents>().ToMutable().OnRunCreated(run);
-            State("BeginRun", run);
+            BeginTestRun(state, run);
             var earlier = SaveSnapshot(run, time);
             RelicFactory.PullNextRelicFromFront(run.Players[0], RelicRarity.Common);
             string expectedBag = BagSig(run.Players[0].RelicGrabBag);
@@ -136,7 +136,7 @@ partial class Program
         }
         finally
         {
-            State("OnSavedRunAbandoned");
+            ClearTestRun(mod, dir);
             State("ClearDraft");
             SetField(RunManager.Instance, "_startTime", 0L);
             SetField(RunManager.Instance, "<State>k__BackingField", null);

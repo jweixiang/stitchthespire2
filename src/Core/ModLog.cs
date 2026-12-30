@@ -16,54 +16,14 @@ internal static class ModLog
 {
     public static bool Available { get; set; } = true;
 
-    public static void Info(string message)
+    public static void Info(string message) => Write(message, static text => Log.Info(text));
+    public static void Warn(string message) => Write(message, static text => Log.Warn(text));
+    public static void Error(string message) => Write(message, static text => Log.Error(text));
+
+    private static void Write(string message, Action<string> log)
     {
-        if (!Available)
-        {
-            return;
-        }
-
-        try
-        {
-            Log.Info(message);
-        }
-        catch
-        {
-            // Logging must never take the game down.
-        }
-    }
-
-    public static void Warn(string message)
-    {
-        if (!Available)
-        {
-            return;
-        }
-
-        try
-        {
-            Log.Warn(message);
-        }
-        catch
-        {
-            // Logging must never take the game down.
-        }
-    }
-
-    public static void Error(string message)
-    {
-        if (!Available)
-        {
-            return;
-        }
-
-        try
-        {
-            Log.Error(message);
-        }
-        catch
-        {
-            // Logging must never take the game down.
-        }
+        if (!Available) return;
+        try { log(message); }
+        catch { /* A logging failure must not interrupt gameplay. */ }
     }
 }

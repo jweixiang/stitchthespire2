@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection.Emit;
+using HarmonyLib;
 using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Random;
@@ -16,63 +18,60 @@ namespace StitchtheSpire2.Hooks;
 /// patch on it. The constructor still receives the Rng object, so swapping it
 /// here gives exactly the act's own map regardless of inlining.
 /// </summary>
-internal sealed class MapSeedHook : ModHook
+internal static class MapSeedHook
 {
-    public override string Component => "map seed";
-
-    protected override IEnumerable<HookBinding> CreateBindings()
+    internal static IEnumerable<HookBinding> Bindings()
     {
-        yield return new HookBinding
-        {
-            Id = "StandardActMap ctor",
-            PatchType = typeof(MapSeedHook),
-            Critical = true,
-            ResolveTarget = () => HookPatch.FindConstructor(
-                typeof(StandardActMap),
-                typeof(Rng),
-                typeof(ActModel),
-                typeof(bool),
-                typeof(bool),
-                typeof(bool),
-                typeof(MapPointTypeCounts),
-                typeof(bool)),
-            Apply = HookPatch.Prefix(typeof(MapSeedHook), nameof(BeforeConstructor))
-        };
+        yield return new("StandardActMap ctor", critical: true,
+            static () => AccessTools.Constructor(typeof(StandardActMap),
+                [typeof(Rng), typeof(ActModel), typeof(bool), typeof(bool), typeof(bool),
+                typeof(MapPointTypeCounts), typeof(bool)]),
+            prefix: static () => BeforeConstructor);
+
+        yield return new("SpoilsActMap ctor", critical: false,
+            static () => AccessTools.TypeByName("MegaCrit.Sts2.Core.Map.SpoilsActMap") is Type map
+                ? AccessTools.Constructor(map, [typeof(IRunState), typeof(MapPointTypeCounts)])
+                : null,
+            transpiler: static () => InjectSpoilsSeed);
     }
+
+    // Spoils Map replaces the standard map after creation. Change only the seed
+    // passed to its local RNG, leaving the live run's root and streams intact.
+    private static IEnumerable<CodeInstruction> InjectSpoilsSeed(IEnumerable<CodeInstruction> instructions)
+    {
+        var pattern = new[]
+        {
+            CodeMatch.Calls(AccessTools.PropertyGetter(typeof(RunRngSet), nameof(RunRngSet.Seed))),
+            CodeMatch.LoadsConstant("spoils_map"),
+            new CodeMatch(OpCodes.Newobj, AccessTools.Constructor(typeof(Rng), new[] { typeof(ulong), typeof(string) }))
+        };
+        var match = new CodeMatcher(instructions).MatchStartForward(pattern);
+        if (match.IsInvalid || match.Clone().Advance(1).MatchStartForward(pattern).IsValid)
+        {
+            throw new InvalidOperationException("Expected one spoils_map RNG initialization");
+        }
+        return match.InsertAfter(new CodeInstruction(OpCodes.Ldarg_1),
+            CodeInstruction.Call(typeof(MapSeedHook), nameof(SpoilsSeed))).InstructionEnumeration();
+    }
+
+    private static ulong SpoilsSeed(ulong original, IRunState state) =>
+        state is RunState { CurrentActIndex: 1 } run &&
+        ReferenceEquals(run, RunManager.Instance?.DebugOnlyGetState()) &&
+        StitchState.TryGetActSeedText(run, 1, out string seed) ? StitchState.RootSeedFor(seed) : original;
 
     private static void BeforeConstructor(ref Rng mapRng, ActModel actModel)
     {
-        RunManager? manager = RunManager.Instance;
-        RunState? run = manager?.DebugOnlyGetState();
-        if (run == null)
-        {
-            return;
-        }
+        var run = RunManager.Instance?.DebugOnlyGetState();
+        if (run is not { CurrentActIndex: > 0 and < StitchState.ActCount } ||
+            run.CurrentActIndex >= run.Acts.Count || !ReferenceEquals(actModel, run.Acts[run.CurrentActIndex])) return;
 
-        if (!StitchState.Supports(run))
-        {
-            return;
-        }
-
-        int actIndex = run.CurrentActIndex;
-        if (actIndex <= 0 || actIndex >= run.Acts.Count)
-        {
-            return;
-        }
-        if (!ReferenceEquals(actModel, run.Acts[actIndex]))
-        {
-            return;
-        }
-        if (!StitchState.TryGetActSeed(run, actIndex, out ulong actSeed))
+        int act = run.CurrentActIndex;
+        if (!StitchState.TryGetActSeedText(run, act, out string seed))
         {
             // A failed restore leaves Act 2's streams live. Blank Act 3 still uses the opening map.
-            if (actIndex != 2 || StitchState.ResultFor(actIndex) != ActOutcome.RestoreFailed ||
-                !StitchState.TryGetActSeed(run, 0, out actSeed))
-            {
-                return;
-            }
+            if (act != 2 || StitchState.ResultFor(act) != ActOutcome.RestoreFailed ||
+                !StitchState.TryGetActSeedText(run, 0, out seed)) return;
         }
-
-        mapRng = new Rng(actSeed, $"act_{actIndex + 1}_map");
+        mapRng = new Rng(StitchState.RootSeedFor(seed), $"act_{act + 1}_map");
     }
 }

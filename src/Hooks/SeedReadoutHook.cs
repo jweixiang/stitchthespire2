@@ -1,7 +1,7 @@
 using System.Collections.Generic;
+using HarmonyLib;
 using MegaCrit.Sts2.Core.Nodes;
 using StitchtheSpire2.UI;
-using StitchtheSpire2.Core;
 
 namespace StitchtheSpire2.Hooks;
 
@@ -11,19 +11,12 @@ namespace StitchtheSpire2.Hooks;
 /// NRun._Ready, from RunState.Rng.StringSeed. A missing hook only leaves the
 /// readout on the run seed, so this is cosmetic.
 /// </summary>
-internal sealed class SeedReadoutHook : ModHook
+internal static class SeedReadoutHook
 {
-    public override string Component => "seed readout";
-
-    protected override IEnumerable<HookBinding> CreateBindings()
+    internal static IEnumerable<HookBinding> Bindings()
     {
-        yield return new HookBinding
-        {
-            Id = "NRun._Ready",
-            PatchType = typeof(SeedDisplay),
-            Critical = false,
-            ResolveTarget = () => HookPatch.Find(typeof(NRun), "_Ready"),
-            Apply = HookPatch.Postfix(typeof(SeedDisplay), nameof(SeedDisplay.OnRunReady))
-        };
+        yield return new("NRun._Ready", critical: false,
+            static () => AccessTools.Method(typeof(NRun), "_Ready", []),
+            postfix: static () => SeedDisplay.OnRunReady);
     }
 }

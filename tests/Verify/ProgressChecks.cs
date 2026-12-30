@@ -36,7 +36,7 @@ partial class Program
             State("SetDraftSeed", 1, second);
             State("SetDraftSeed", 2, third);
             var run = GeneratedRun("1", mode: mode);
-            State("BeginRun", run);
+            BeginTestRun(state, run);
             return run;
         }
         RunState Load(SerializableRun save)
@@ -47,13 +47,21 @@ partial class Program
             Hook("SavedRunHook", "AfterSavedRunLoaded", save);
             return loaded;
         }
+        static void VisitRoom(RunState run) => run.AppendToMapPointHistory(MegaCrit.Sts2.Core.Map.MapPointType.Monster,
+            MegaCrit.Sts2.Core.Rooms.RoomType.Monster, null);
+        SerializableRun SaveWithHistory(RunState run)
+        {
+            var save = SaveSnapshot(run, time);
+            save.MapPointHistory = run.MapPointHistory.Select(act => act.ToList()).ToList();
+            return save;
+        }
         try
         {
             data.SetValue(null, folder);
             State("SetPanelExpanded", true);
             State("SetDraftSeed", 0, "1");
             SetField(manager, "_startTime", time);
-            State("SetOptions", Enum.Parse(mod.GetType("StitchtheSpire2.Core.StreamPolicy"), "Resume"), false);
+            SetTestOptions(state, Enum.Parse(mod.GetType("StitchtheSpire2.Core.StreamPolicy"), "Resume"), false);
             foreach (string previous in new[] { "NetHostGameService", "NetClientGameService", "NetReplayGameService",
                 "primary", "pending", "wrong backup" })
             {
@@ -97,15 +105,30 @@ partial class Program
                 using (held == null ? null : File.Open(held, FileMode.Open, FileAccess.Read, FileShare.None))
                 {
                     Hook("RunHistoryHook", "AfterRunHistoryCreated", save);
-                    Hook("SavedRunHook", "AfterSavedRunAbandoned");
+                    object[] args = [new ReadSaveResult<SerializableRun>(save), null];
+                    Hook("SavedRunHook", "BeforeSavedRunAbandoned", args);
+                    Hook("SavedRunHook", "AfterSavedRunAbandoned", args[1], true);
                 }
                 net.SetValue(manager, originalService);
-                bool removed = SpinWait.SpinUntil(() => !Directory.EnumerateFiles(folder, "active_run*").Any(), 4000);
-                Check($"menu abandon after {previous} uses only matching history and clears both records",
-                    removed && (previous == "wrong backup" ? !File.Exists(history) :
-                    File.Exists(history) && ReadJson(history).GetProperty("entries").GetProperty(time.ToString())
+                bool preserved = held != null;
+                Check($"menu abandon after {previous} preserves a locked pair and uses only matching history",
+                    File.Exists(primary) == preserved && File.Exists(backup) == preserved &&
+                    (previous == "wrong backup" ? !File.Exists(history) :
+                     File.Exists(history) && ReadJson(history).GetProperty("entries").GetProperty(time.ToString())
                         .GetProperty("inputs")[1].GetString() == "i9"));
             }
+
+            File.Delete(history);
+            var interrupted = Start();
+            var opening = SaveSnapshot(interrupted, time);
+            string originalPair = File.ReadAllText(primary);
+            Enter(interrupted, 2);
+            State("RecordHistorySeeds", SaveSnapshot(interrupted, time));
+            bool stopped = !Active(interrupted) && Notice() == "UnexpectedAct";
+            State("OnRunEnded", true, false, interrupted);
+            Check("an unexpected act stops stitching without changing the last good save or history",
+                stopped && !File.Exists(history) && File.ReadAllText(primary) == originalPair &&
+                File.ReadAllText(backup) == originalPair && Active(Load(opening)));
 
             foreach (var mode in new[] { GameMode.Standard, GameMode.Dread })
             {
@@ -114,6 +137,8 @@ partial class Program
                 Enter(run, 2);
                 var third = SaveSnapshot(run, time);
                 string good = File.ReadAllText(backup);
+                Check($"{mode} the Act 3 record keeps just one copy of the opening random streams",
+                    good.Split("\"run_rngs\"").Length == 2);
                 foreach (string fault in new[] { "past seed", "past input", "lost input", "shuffle", "order", "duplicate" })
                 {
                     var record = JsonNode.Parse(good);
@@ -142,8 +167,11 @@ partial class Program
                 }
 
                 var early = JsonNode.Parse(good).AsObject();
+                early["mod_version"] = "1.1.0";
+                early.Remove("run_id");
+                early.Remove("plan_checksum");
                 early.Remove("progress_checksum");
-                early.Remove("second_departure");
+                RemoveVisitFields(early);
                 string original = early.ToJsonString();
                 File.WriteAllText(backup, original);
                 early["run_seed_snapshot"]["run_rngs"]["Shuffle"]["state1"] = 1UL;
@@ -157,58 +185,90 @@ partial class Program
                 Check($"{mode} matching early 1.1 snapshots acquire a checksum on adoption",
                     Active(run) && ReadJson(primary).GetProperty("progress_checksum").GetString().Length == 64 &&
                     File.ReadAllText(primary) == File.ReadAllText(backup));
-                Enter(run, 1);
-                var currentSecond = SaveSnapshot(run, time);
-                string rewound = File.ReadAllText(primary);
-                run = Load(third);
-                Check($"{mode} interruption before the game's backward save retains Act 3",
-                    Active(run) && run.Rng.Seed == new RunRngSet("22").Seed && State("ResultFor", 2).ToString() == "Full" &&
-                    Active(Load(third)) && File.ReadAllText(primary) == File.ReadAllText(backup));
-                File.WriteAllText(primary, rewound);
-                File.WriteAllText(backup, rewound);
-                run = Load(currentSecond);
-                Check($"{mode} completing the backward save keeps Act 3 unplayed",
-                    Active(run) && run.Rng.Seed == new RunRngSet("19").Seed && State("ResultFor", 2).ToString() == "Unplayed");
 
-                run = Start("19", "", mode);
-                run.Rng.Shuffle.NextInt();
+                // Only one copy was upgraded after an old first switch in Act 3.
+                run = Start("1", "22", mode);
                 Enter(run, 1);
-                run.Rng.Shuffle.NextInt();
-                var second = SaveSnapshot(run, time);
                 Enter(run, 2);
-                int expected = run.Rng.Shuffle.NextInt();
-                RelicFactory.PullNextRelicFromFront(run.Players[0], RelicRarity.Common);
-                Enter(run, 1);
-                run = Load(second);
-                Enter(run, 2);
-                Check($"{mode} an older Act 2 save restores its original suspended streams and relics",
-                    Active(run) && run.Rng.Shuffle.NextInt() == expected);
+                var late = SaveSnapshot(run, time);
+                string upgradedThird = File.ReadAllText(backup);
+                var oldThird = JsonNode.Parse(upgradedThird);
+                oldThird["run_seed_snapshot"] = JsonNode.Parse(good)["run_seed_snapshot"].DeepClone();
+                File.WriteAllText(primary, oldThird.ToJsonString());
+                string legacyThird = Record110(primary);
+                File.WriteAllText(primary, legacyThird);
+                File.WriteAllText(backup, legacyThird);
+                bool firstLoad = Active(Load(late));
+                File.WriteAllText(primary, legacyThird);
+                Check($"{mode} a first switch in Act 3 survives a partially upgraded 1.1.0 pair",
+                    firstLoad && Active(Load(late)) && Notice() == "None" && File.ReadAllText(primary) == File.ReadAllText(backup) &&
+                    !ReadJson(primary).TryGetProperty("run_seed_snapshot", out _));
 
-                // Returning to B can reproduce the first visit's RNG states
-                // exactly. A loaded Act 3 proves that earlier save is gone.
-                foreach (var last in new[] { "", "1" })
+                foreach (string last in new[] { "", "1" })
                 {
                     run = Start("19", last, mode);
+                    VisitRoom(run);
                     run.Rng.Shuffle.NextInt();
+                    var suspended = run.Rng.Shuffle.ToSerializable();
                     Enter(run, 1);
+                    VisitRoom(run);
                     run.Rng.Shuffle.NextInt();
+                    var savedSecond = SaveWithHistory(run);
                     Enter(run, 2);
-                    run.Rng.Shuffle.NextInt();
-                    run = Load(SaveSnapshot(run, time));
-                    var thirdNow = run.Rng.Shuffle.ToSerializable();
-                    Enter(run, 1);
-                    run.Rng.Shuffle.NextInt();
-                    run = Load(SaveSnapshot(run, time));
-                    Enter(run, 2);
-                    Check($"{mode} 1/19/{last} keeps the latest Act 3 streams after a confirmed reload and return",
-                        Active(run) && run.Rng.Shuffle.NextInt() == new MegaCrit.Sts2.Core.Random.Rng(thirdNow).NextInt());
+                    var savedThird = SaveWithHistory(run);
+                    savedSecond.SaveTime = savedThird.SaveTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                    string record = File.ReadAllText(primary);
+                    string expectedRelic = RelicFactory.PullNextRelicFromFront(run.Players[0], RelicRarity.Common).Id.ToString();
+
+                    bool MatchesThird(RunState loaded) =>
+                        Active(loaded) && State("ResultFor", 2).ToString() == (last == "" ? "RunSeed" : "Full") &&
+                        loaded.Rng.Shuffle.ToSerializable() == suspended &&
+                        loaded.Rng.Shuffle.NextInt() == new MegaCrit.Sts2.Core.Random.Rng(suspended).NextInt() &&
+                        RelicFactory.PullNextRelicFromFront(loaded.Players[0], RelicRarity.Common).Id.ToString() == expectedRelic &&
+                        File.ReadAllText(primary) == File.ReadAllText(backup);
+
+                    var resumed = Load(savedSecond);
+                    bool beforeEntry = Active(resumed) && State("ResultFor", 2).ToString() == "Unplayed" &&
+                        File.ReadAllText(primary) == File.ReadAllText(backup);
+                    Enter(resumed, 2);
+                    Check($"{mode} 1/19/{last} Continue after an interrupted Act 3 entry preserves the next shuffle",
+                        beforeEntry && MatchesThird(resumed));
+
+                    File.WriteAllText(primary, record);
+                    File.WriteAllText(backup, record);
+                    Check($"{mode} 1/19/{last} Continue from the first Act 3 save keeps that same shuffle",
+                        MatchesThird(Load(savedThird)));
+
+                    if (last != "") continue;
+                    string legacy = Record110(primary);
+                    // The 1.1.0 checksum covered the snapshot but omitted the act outcomes.
+                    var fallback = JsonNode.Parse(legacy);
+                    fallback["results"][1] = "RelicFallback";
+                    foreach (bool changedPrimary in new[] { false, true })
+                    {
+                        string main = changedPrimary ? fallback.ToJsonString() : legacy;
+                        string copy = changedPrimary ? legacy : fallback.ToJsonString();
+                        File.WriteAllText(primary, main);
+                        File.WriteAllText(backup, copy);
+                        Check($"{mode} a 1.1.0 checksum cannot resolve conflicting Act 2 results (changed primary {changedPrimary})",
+                            !Active(Load(savedThird)) && Notice() == "Mismatch" &&
+                            File.ReadAllText(primary) == main && File.ReadAllText(backup) == copy);
+                    }
+                    File.WriteAllText(primary, legacy);
+                    File.WriteAllText(backup, legacy);
+                    var upgraded = Load(savedSecond);
+                    bool accepted = Active(upgraded);
+                    upgraded = Load(savedSecond);
+                    Enter(upgraded, 2);
+                    Check($"{mode} a 1.1.0 Act 2 save survives two loads after an interrupted Act 3 entry",
+                        accepted && MatchesThird(upgraded));
                 }
             }
         }
         finally
         {
             net.SetValue(manager, originalService);
-            State("OnSavedRunAbandoned");
+            State("OnProfileChanged", 1);
             State("ClearDraft");
             SetField(manager, "_startTime", 0L);
             SetField(manager, "<State>k__BackingField", null);

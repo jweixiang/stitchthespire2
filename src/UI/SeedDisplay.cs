@@ -27,6 +27,13 @@ internal static class SeedDisplay
     public static void ShowActSeed(RunState run, int actIndex) =>
         UpdateLabel(run, actIndex, NRun.Instance);
 
+    internal static string ReadoutTooltip(RunState run)
+    {
+        string notice = L10n.RecordMessage(StitchState.NoticeFor(run));
+        if (ActRoomReplay.Trusted || !StitchState.IsStitchedRun(run)) return notice;
+        return notice.Length == 0 ? L10n.StatusReplayUnavailable : $"{notice}\n{L10n.StatusReplayUnavailable}";
+    }
+
     internal static void OnRunReady(NRun __instance)
     {
         if (RunManager.Instance?.DebugOnlyGetState() is RunState run)
@@ -53,7 +60,7 @@ internal static class SeedDisplay
         if (label != null && GodotObject.IsInstanceValid(label))
         {
             label.SetTextAutoSize(text);
-            label.TooltipText = L10n.RecordMessage(StitchState.NoticeFor(run));
+            label.TooltipText = ReadoutTooltip(run);
             label.MouseFilter = Control.MouseFilterEnum.Pass;
         }
     }

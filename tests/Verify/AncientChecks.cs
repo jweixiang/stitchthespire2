@@ -10,6 +10,11 @@ partial class Program
 {
     static readonly JsonSerializerOptions AncientRngOptions = new() { IncludeFields = true };
 
+    static void ThrowOnAncientTargetReplay(string __2)
+    {
+        if (!FailTargetReplay(__2)) throw new InvalidOperationException("injected target room replay failure");
+    }
+
     static string AncientRngState(RunState run) =>
         JsonSerializer.Serialize(new
         {
@@ -33,6 +38,17 @@ partial class Program
             Call("Hooks.ActTransitionHook", "BeforeSetAct", RunManager.Instance, index);
             SetField(run, "_currentActIndex", index);
         }
+        void EnterWithFailedTarget(RunState run)
+        {
+            var compute = AccessTools.Method(mod.GetType("StitchtheSpire2.Core.ActRoomReplay"), "Compute");
+            var fault = new Harmony("stitch.verify.ancientfallback");
+            try
+            {
+                fault.Patch(compute, prefix: new HarmonyMethod(typeof(Program), nameof(ThrowOnAncientTargetReplay)));
+                Enter(run, 2);
+            }
+            finally { fault.Unpatch(compute, HarmonyPatchType.Prefix, fault.Id); }
+        }
         RunState Reload(RunState run)
         {
             var saved = SaveSnapshot(run, time);
@@ -50,24 +66,42 @@ partial class Program
             SetField(RunManager.Instance, "_startTime", time);
             string seedTwoReplacement = null;
             foreach (var (first, third, policy) in new[] {
-                ("1", "2", "Resume"), ("2", "", "Resume"), ("2", "2", "Resume"), ("2", "2", "Reset") })
+                ("1", "2", "Resume"), ("2", "", "Resume"), ("2", "2", "Resume"), ("2", "2", "Reset"),
+                ("2", "19", "Resume") })
             {
+                bool fallback = third == "19";
                 string label = $"{policy} {first}/4/{(third == "" ? "blank" : third)}";
                 string baseline = null, rng = null, bag = null;
                 foreach (bool enabled in new[] { false, true })
                 {
-                    State("SetOptions", Enum.Parse(policies, policy), enabled);
+                    SetTestOptions(state, Enum.Parse(policies, policy), enabled);
                     State("SetDraftSeed", 0, first);
                     State("SetDraftSeed", 1, "4");
                     State("SetDraftSeed", 2, third);
                     var run = GeneratedRun(first);
-                    State("BeginRun", run);
+                    BeginTestRun(state, run);
+                    if (fallback)
+                    {
+                        run.Rng.Shuffle.NextInt();
+                        run.Players[0].PlayerRng.Shops.NextInt();
+                    }
+                    string openingRng = fallback ? AncientRngState(run) : null;
+                    string openingBag = fallback ? BagSig(run.Players[0].RelicGrabBag) : null;
+                    string openingRooms = fallback ? RoomSig(run.Acts[2].GetRoomsDebug()) : null;
                     Enter(run, 1);
-                    State("SetOptions", Enum.Parse(policies, policy), !enabled);
+                    SetTestOptions(state, Enum.Parse(policies, policy), !enabled);
                     run = Reload(run);
                     var previous = run.Act.GetRoomsDebug().Ancient;
-                    Enter(run, 2);
+                    if (fallback) EnterWithFailedTarget(run);
+                    else Enter(run, 2);
                     var rooms = run.Act.GetRoomsDebug();
+                    if (fallback)
+                    {
+                        Check($"{label} target failure restores the opening streams and relic order (avoid {enabled})",
+                            State("ResultFor", 2).ToString() == "MapOnly" &&
+                            AncientRngState(run) == openingRng && BagSig(run.Players[0].RelicGrabBag) == openingBag &&
+                            (enabled || RoomSig(rooms) == openingRooms));
+                    }
                     if (!enabled)
                     {
                         baseline = RoomSig(rooms);
@@ -80,7 +114,6 @@ partial class Program
                     else
                     {
                         var replacement = rooms.Ancient;
-                        string changed = RoomSig(rooms);
                         var comparable = RoomSet.FromSave(rooms.ToSave());
                         comparable.Ancient = previous;
                         seedTwoReplacement ??= replacement.Id.ToString();
@@ -89,9 +122,16 @@ partial class Program
                             RoomSig(comparable) == baseline && replacement.Id.ToString() == seedTwoReplacement &&
                             AncientRngState(run) == rng && BagSig(run.Players[0].RelicGrabBag) == bag,
                             replacement.Id.ToString());
+                    }
+                    if (enabled || fallback)
+                    {
+                        string selected = RoomSig(rooms);
                         run = Reload(run);
-                        Check($"{label} retains the replacement through Act 3 Continue",
-                            (bool)State("IsStitchedRun", run) && RoomSig(run.Act.GetRoomsDebug()) == changed);
+                        Check(fallback ? $"{label} retains the selected Ancient through Act 3 Continue (avoid {enabled})" :
+                            $"{label} retains the replacement through Act 3 Continue",
+                            (bool)State("IsStitchedRun", run) && RoomSig(run.Act.GetRoomsDebug()) == selected &&
+                            (!fallback || (State("ResultFor", 2).ToString() == "MapOnly" &&
+                                AncientRngState(run) == openingRng && BagSig(run.Players[0].RelicGrabBag) == openingBag)));
                     }
                     State("OnRunEnded", true, false, run);
                 }
@@ -99,7 +139,7 @@ partial class Program
         }
         finally
         {
-            State("SetOptions", originalPolicy, originalOption);
+            SetTestOptions(state, originalPolicy, (bool)originalOption);
             State("ClearDraft");
             SetField(RunManager.Instance, "_startTime", 0L);
             SetField(RunManager.Instance, "<State>k__BackingField", null);

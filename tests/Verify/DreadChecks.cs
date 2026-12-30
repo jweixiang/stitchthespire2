@@ -80,7 +80,7 @@ partial class Program
             run.Dominion?.Id == expected.Act.DominionBossEncounter.GetDominion().Id &&
             MapSignature(run) == MapSignature(expected);
 
-        string LobbySeed(GameMode mode, bool custom = true, string submitted = null)
+        NCustomRunScreen LobbyScreen(GameMode mode, bool custom = true)
         {
             var lobby = (StartRunLobby)RuntimeHelpers.GetUninitializedObject(typeof(StartRunLobby));
             SetField(lobby, "<NetService>k__BackingField",
@@ -88,16 +88,19 @@ partial class Program
             SetField(lobby, "<LobbyListener>k__BackingField", DispatchProxy.Create<IStartRunLobbyListener, LobbyListener>());
             SetField(lobby, "<IsCustom>k__BackingField", custom);
             SetField(lobby, "<GameMode>k__BackingField", mode);
-            if (submitted != null)
-            {
-                var screen = (NCustomRunScreen)RuntimeHelpers.GetUninitializedObject(typeof(NCustomRunScreen));
-                GC.SuppressFinalize(screen);
-                SetField(screen, "_lobby", lobby);
-                AccessTools.Method(typeof(NCustomRunScreen), "OnSeedInputSubmitted")
-                    .Invoke(screen, new object[] { submitted });
-            }
-            Call("Hooks.RunSetupHook", "ForceDraftAct1Seed", lobby);
-            return lobby.Seed;
+            var screen = (NCustomRunScreen)RuntimeHelpers.GetUninitializedObject(typeof(NCustomRunScreen));
+            GC.SuppressFinalize(screen);
+            SetField(screen, "_lobby", lobby);
+            return screen;
+        }
+        void Submit(NCustomRunScreen screen, string text) =>
+            AccessTools.Method(typeof(NCustomRunScreen), "OnSeedInputSubmitted").Invoke(screen, new object[] { text });
+        string LobbySeed(GameMode mode, bool custom = true, string submitted = null)
+        {
+            var screen = LobbyScreen(mode, custom);
+            if (submitted != null) Submit(screen, submitted);
+            Call("Hooks.RunSetupHook", "ForceDraftAct1Seed", screen.Lobby);
+            return screen.Lobby.Seed;
         }
         var state = mod.GetType("StitchtheSpire2.Core.StitchState");
         var drafts = (string[])AccessTools.Field(state, "DraftSeeds").GetValue(null);
@@ -121,10 +124,46 @@ partial class Program
         Check("ordinary Dread and Custom Blitz ignore the ACT1 draft",
             LobbySeed(GameMode.Dread, false) == null && LobbySeed(GameMode.Blitz) == null);
 
-        SetField(RunManager.Instance, "_startTime", time);
-        State("SetDraftSeed", 0, "1");
+        // Both TextChanged handlers run on the same screen and lobby across mode switches.
+        void Edit(NCustomRunScreen screen, string text)
+        {
+            Submit(screen, text);
+            Call("UI.SeedPanel", "OnNativeSeedChanged", screen, text);
+        }
         State("SetDraftSeed", 1, "i9");
         State("SetDraftSeed", 2, "22");
+        foreach (var (label, expanded, text, draft, ready) in new[] {
+            ("collapsed edit", false, "i7", "i7", "17"),
+            ("collapsed clear", false, "", "", null),
+            ("expanded preference", true, "i7", "1", "1") })
+        {
+            var screen = LobbyScreen(GameMode.Standard);
+            State("SetPanelExpanded", expanded);
+            Edit(screen, "1");
+            screen.Lobby.GameMode = GameMode.Blitz;
+            Edit(screen, text);
+            Call("Hooks.RunSetupHook", "ForceDraftAct1Seed", screen.Lobby);
+            Check($"Blitz ({label}) keeps the native lobby seed and the expected ACT1 draft",
+                screen.Lobby.Seed == (text == "" ? null : text) && drafts[0] == draft);
+            screen.Lobby.GameMode = GameMode.Standard;
+            State("SetPanelExpanded", true);
+            Call("UI.SeedPanel", "PushLobbySeed", screen, drafts[0]);
+            Call("Hooks.RunSetupHook", "ForceDraftAct1Seed", screen.Lobby);
+            Check($"Standard after Blitz ({label}) starts with the displayed ACT1 and keeps ACT2/3",
+                screen.Lobby.Seed == ready && drafts.SequenceEqual(new[] { draft, "i9", "22" }));
+        }
+        State("SetPanelExpanded", false);
+        foreach (var service in new[] { typeof(NetHostGameService), typeof(NetClientGameService) })
+        {
+            var screen = LobbyScreen(GameMode.Blitz);
+            SetField(screen.Lobby, "<NetService>k__BackingField", RuntimeHelpers.GetUninitializedObject(service));
+            Call("UI.SeedPanel", "OnNativeSeedChanged", screen, "7");
+            Check($"{service.Name} Blitz edits leave the singleplayer draft alone", drafts[0] == "1");
+        }
+        State("SetPanelExpanded", true);
+
+        SetField(RunManager.Instance, "_startTime", time);
+        State("SetDraftSeed", 0, "1");
         var standard = GeneratedRun("1", 10);
         var second = GeneratedRun("19", 10, mode: GameMode.Dread);
         var third = GeneratedRun("22", 10, mode: GameMode.Dread);
@@ -134,11 +173,12 @@ partial class Program
         Dread(run).OnRunCreated(run);
         var original = run.Acts[0].GetRoomsDebug();
         var ordinary = RunState.CreateForTest(seed: "1", gameMode: GameMode.Dread, isCustomGame: false);
-        Check("Dread outside Custom ignores the draft", !(bool)State("BeginRun", ordinary));
+        Check("Dread outside Custom ignores the draft", !BeginTestRun(state, ordinary));
         State("SetPanelExpanded", false);
         Check("collapsed Dread keeps one seed", LobbySeed(GameMode.Dread) == null &&
-            !(bool)State("BeginRun", run) && !File.Exists(primary));
+            !BeginTestRun(state, run) && !File.Exists(primary));
         State("SetPanelExpanded", true);
+        ConfirmRun(mod, run);
         Call("Hooks.RunSetupHook", "AfterSingleplayerSetup");
         Check("Custom Dread passes the opening replay and records its mode",
             Stitched(run) && Readout(run) == "1" && ReadJson(primary).GetProperty("replay_trusted").GetBoolean() &&
@@ -205,7 +245,7 @@ partial class Program
         run = GeneratedRun("1", 10, mode: GameMode.Dread);
         Dread(run).OnRunCreated(run);
         var last = RoomSig(run.Acts[2].GetRoomsDebug());
-        State("BeginRun", run);
+        BeginTestRun(state, run);
         Enter(run, 1);
         Enter(run, 2);
         Check("blank Dread Act 3 returns to the run seed and its original bosses",
@@ -219,10 +259,10 @@ partial class Program
         State("SetDraftSeed", 2, "2");
         RunState DreadWithRepeatOption(bool enabled)
         {
-            State("SetOptions", resume, enabled);
+            SetTestOptions(state, resume, enabled);
             var current = GeneratedRun("1", 10, mode: GameMode.Dread);
             Dread(current).OnRunCreated(current);
-            State("BeginRun", current);
+            BeginTestRun(state, current);
             Enter(current, 1);
             current = Load(SaveSnapshot(current, time));
             Enter(current, 2);
@@ -237,7 +277,7 @@ partial class Program
             control.Act.HasSecondBoss && control.Act.SecondBossEncounter.Id == replacement.Act.SecondBossEncounter.Id &&
             control.Dominion != null && control.Dominion.Id == replacement.Dominion?.Id);
         State("OnRunEnded", true, false, replacement);
-        State("SetOptions", resume, false);
+        SetTestOptions(state, resume, false);
         State("ClearDraft");
         SetField(RunManager.Instance, "_startTime", 0L);
         SetField(RunManager.Instance, "<State>k__BackingField", null);

@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using HarmonyLib;
 using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
@@ -17,34 +18,18 @@ namespace StitchtheSpire2.Hooks;
 /// so RunManager.OnEnded is never called. Delete that profile's active record
 /// here so abandoning a saved run also removes active_runN.json.
 /// </summary>
-internal sealed class SavedRunHook : ModHook
+internal static class SavedRunHook
 {
-    public override string Component => "saved run";
-
-    protected override IEnumerable<HookBinding> CreateBindings()
+    internal static IEnumerable<HookBinding> Bindings()
     {
-        yield return new HookBinding
-        {
-            Id = "RunManager.InitializeSavedRun",
-            PatchType = typeof(SavedRunHook),
-            Critical = true,
-            ResolveTarget = () => HookPatch.Find(
-                typeof(RunManager),
-                "InitializeSavedRun",
-                typeof(SerializableRun)),
-            Apply = HookPatch.Postfix(typeof(SavedRunHook), nameof(AfterSavedRunLoaded))
-        };
+        yield return new("RunManager.InitializeSavedRun", critical: true,
+            static () => AccessTools.Method(typeof(RunManager), "InitializeSavedRun", [typeof(SerializableRun)]),
+            postfix: static () => AfterSavedRunLoaded);
 
-        yield return new HookBinding
-        {
-            Id = "NMainMenu.AbandonRun",
-            PatchType = typeof(SavedRunHook),
-            Critical = false,
-            ResolveTarget = () => HookPatch.Find(
-                typeof(NMainMenu),
-                nameof(NMainMenu.AbandonRun)),
-            Apply = HookPatch.Postfix(typeof(SavedRunHook), nameof(AfterSavedRunAbandoned))
-        };
+        yield return new("NMainMenu.AbandonRun", critical: false,
+            static () => AccessTools.Method(typeof(NMainMenu), nameof(NMainMenu.AbandonRun), []),
+            prefix: static () => BeforeSavedRunAbandoned,
+            postfix: static () => AfterSavedRunAbandoned);
     }
 
     private static void AfterSavedRunLoaded(SerializableRun __0)
@@ -59,8 +44,17 @@ internal sealed class SavedRunHook : ModHook
         }
     }
 
-    private static void AfterSavedRunAbandoned()
+    // RefreshButtons replaces the menu's saved-run result before the postfix.
+    // Keep the save that the player actually chose to abandon.
+    private static void BeforeSavedRunAbandoned(
+        ReadSaveResult<SerializableRun>? ____readRunSaveResult, out SerializableRun? __state)
     {
-        StitchState.OnSavedRunAbandoned();
+        __state = ____readRunSaveResult is { Success: true, SaveData: { } save } &&
+            StitchState.CaptureMenuSelection(save) ? save : null;
+    }
+
+    private static void AfterSavedRunAbandoned(SerializableRun? __state, bool __runOriginal)
+    {
+        if (__state != null) StitchState.AbandonSavedRun(__state, __runOriginal);
     }
 }

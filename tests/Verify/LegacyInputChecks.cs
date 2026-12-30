@@ -25,17 +25,17 @@ partial class Program
             Call("Hooks.ActTransitionHook", "BeforeSetAct", RunManager.Instance, act);
             SetField(run, "_currentActIndex", act);
         }
-        RunState Load(SerializableRun save)
+        RunState Load(SerializableRun save) => ContinueLegacyRun(mod, save);
+        void WriteLegacyRecord(string json)
         {
             State("OnProfileChanged", 1);
-            var loaded = RunState.FromSerializable(save);
-            SetField(RunManager.Instance, "<State>k__BackingField", loaded);
-            Call("Hooks.SavedRunHook", "AfterSavedRunLoaded", save);
-            return loaded;
+            SetField(RunManager.Instance, "<State>k__BackingField", null);
+            File.Delete(backup);
+            File.WriteAllText(primary, json);
         }
 
         // Match the fields written by each release independently of today's serializer.
-        JsonObject Record(int patch, GameMode mode, bool blank = false)
+        JsonObject Record(int patch, GameMode mode, bool blank = false, bool opening = false)
         {
             var file = new JsonObject
             {
@@ -46,12 +46,12 @@ partial class Program
             if (patch >= 3)
             {
                 file["fixed_first_act"] = false;
-                file["reseeded_acts"] = 2;
+                file["reseeded_acts"] = opening ? 0 : 2;
             }
             if (patch >= 4)
             {
                 file["inputs"] = new JsonArray(blank ? "" : "1", "i9", blank ? "" : "oI");
-                file["results"] = new JsonArray("RunSeed", "Full", "Unplayed");
+                file["results"] = new JsonArray("RunSeed", opening ? "Unplayed" : "Full", "Unplayed");
             }
             if (patch >= 5) file["game_mode"] = mode.ToString();
             return file;
@@ -61,10 +61,18 @@ partial class Program
         {
             File.Delete(history);
             State("RecordHistorySeeds", save);
+            return EntryMatches(expected, blank);
+        }
+
+        bool EntryMatches(string[] expected, bool blank, string second = null, string third = "Unplayed")
+        {
             if (!File.Exists(history)) return false;
             var entry = ReadJson(history).GetProperty("entries").GetProperty(time.ToString());
+            if (second != null && !entry.GetProperty("results").Deserialize<string[]>()
+                .SequenceEqual(new[] { "RunSeed", second, third })) return false;
             var inputs = entry.GetProperty("inputs").Deserialize<string[]>();
             string[] seeds = { "1", "19", blank ? "1" : "01" };
+            if (HistorySeeds(state, time)?.SequenceEqual(seeds) != true) return false;
             if (expected == null ? inputs != null : inputs == null || !inputs.SequenceEqual(expected)) return false;
             for (int i = 0; i < seeds.Length; i++)
             {
@@ -74,6 +82,12 @@ partial class Program
                 if (seed != seeds[i] || tooltip != seed + suffix) return false;
             }
             return true;
+        }
+
+        void CheckMenuAbandon(string label, SerializableRun save, string second, string[] expected = null, bool blank = false)
+        {
+            CheckLegacyMenuAbandon(mod, folder, save, label, second == null ? null :
+                () => EntryMatches(expected, blank, second, save.CurrentActIndex == 2 ? "Full" : "Unplayed"));
         }
 
         bool Upgraded(RunState loaded, string notice, string[] inputs, string third)
@@ -104,16 +118,68 @@ partial class Program
             foreach (var mode in new[] { GameMode.Standard, GameMode.Dread })
             {
                 var run = GeneratedRun("1", mode: mode);
-                State("BeginRun", run);
+                BeginTestRun(state, run);
+                var opening = SaveSnapshot(run, time);
                 Enter(run, 1);
                 var save = SaveSnapshot(run, time);
                 if (mode == GameMode.Standard)
                 {
+                    // 1.0.3 saved a switch mask, but no per-act results. A crash
+                    // could leave the old mask in either copy of the same plan.
+                    var earlier = Record(3, mode, opening: true);
+                    string stale = earlier.ToJsonString(), matching = Record(3, mode).ToJsonString();
+                    WriteLegacyRecord(stale);
+                    CheckMenuAbandon("1.0.3 menu skips history when the only mask contradicts the player stream", save, null);
+                    Check("1.0.3 refuses a lone mask that contradicts the saved player stream",
+                        !(bool)State("IsStitchedRun", Load(save)) && Notice() == "Mismatch" &&
+                        File.ReadAllText(primary) == stale && !File.Exists(backup));
+                    var otherPlan = Record(3, mode);
+                    otherPlan["act3"] = "22";
+                    WriteLegacyRecord(matching);
+                    File.WriteAllText(backup, otherPlan.ToJsonString());
+                    CheckMenuAbandon("1.0.3 menu skips history when matching masks disagree on Act 3", save, null);
+                    foreach (bool laggingPrimary in new[] { true, false })
+                    {
+                        WriteLegacyRecord(laggingPrimary ? stale : matching);
+                        File.WriteAllText(backup, laggingPrimary ? matching : stale);
+                        CheckMenuAbandon($"1.0.3 menu selects the matching mask (stale primary {laggingPrimary})",
+                            save, "LegacyStitched");
+                        Check($"1.0.3 history selects the matching switch mask (stale primary {laggingPrimary})",
+                            HistoryMatches(save, null, false));
+                        Check($"1.0.3 Continue repairs the stale switch mask (stale primary {laggingPrimary})",
+                            Upgraded(Load(save), laggingPrimary ? "RecoveredCorrupt" : "None", reconstructed, "01") &&
+                            Upgraded(Load(save), "None", reconstructed, "01"));
+                    }
+
+                    foreach (int patch in new[] { 3, 5 })
+                    {
+                        string[] inputs = patch < 4 ? null : new[] { "1", "i9", "oI" };
+                        CheckUpgradedLegacyTransitions(mod, folder, opening, Record(patch, mode, opening: true).ToJsonString(),
+                            save, Record(patch, mode).ToJsonString(), (start, current) =>
+                                EntryMatches(inputs, false, patch < 4 && start.CurrentActIndex == 1 ? "LegacyStitched" : "Full",
+                                    current.CurrentActIndex == 2 ? "Full" : "Unplayed"));
+                    }
+
+                    foreach (int early in new[] { 0, 3, 5 })
+                    foreach (string held in OperatingSystem.IsWindows() ? new[] { primary, backup } : Array.Empty<string>())
+                    foreach (bool advance in new[] { false, true })
+                    {
+                        var current = UpgradeOneLegacyCopy(mod, folder, held, Record(early, mode).ToJsonString(), save, advance);
+                        string[] inputs = early < 4 ? null : new[] { "1", "i9", "oI" };
+                        CheckMenuAbandon($"1.0.{early} menu labels Act {current.CurrentActIndex + 1} after unlocking {Path.GetFileName(held)}",
+                            current, early < 4 ? "LegacyStitched" : "Full", inputs);
+                        var resumed = Load(current);
+                        Check($"1.0.{early} resumes Act {current.CurrentActIndex + 1} after unlocking {Path.GetFileName(held)}",
+                            (bool)State("IsStitchedRun", resumed) && File.ReadAllText(primary) == File.ReadAllText(backup) &&
+                            resumed.Rng.Seed == new RunRngSet(advance ? "01" : "19").Seed &&
+                            State("ResultFor", 2).ToString() == (advance ? "Full" : "Unplayed") && HistoryMatches(current, inputs, false));
+                    }
+
                     var previous = Record(5, mode);
                     previous["inputs"] = JsonSerializer.SerializeToNode(reconstructed);
                     previous["results"][1] = "LegacyStitched";
-                    State("OnSavedRunAbandoned");
-                    File.WriteAllText(primary, previous.ToJsonString());
+                    WriteLegacyRecord(previous.ToJsonString());
+                    CheckMenuAbandon("1.0.5 menu omits inputs reconstructed by an earlier upgrade", save, "LegacyStitched");
                     Check("a run already upgraded by 1.0.5 keeps reconstructed inputs out of history",
                         Upgraded(Load(save), "None", reconstructed, "01") && HistoryMatches(save, null, false));
                 }
@@ -125,9 +191,10 @@ partial class Program
                         string third = blank ? "" : "01";
                         string[] expected = patch < 4 ? null : new[] { blank ? "" : "1", "i9", blank ? "" : "oI" };
                         string name = $"{label} with {(patch < 4 ? "unknown inputs" : blank ? "blanks" : "literal spelling")}";
-                        State("OnSavedRunAbandoned");
-                        File.WriteAllText(primary, Record(patch, mode, blank).ToJsonString());
-                        Check($"{name} in menu history before upgrade", HistoryMatches(save, expected, blank));
+                        WriteLegacyRecord(Record(patch, mode, blank).ToJsonString());
+                        CheckMenuAbandon($"{name} in cold menu abandon history", save,
+                            patch < 4 ? "LegacyStitched" : "Full", expected, blank);
+                        Check($"{name} in direct history before upgrade", HistoryMatches(save, expected, blank));
                         bool upgraded = Upgraded(Load(save), "None", expected ?? reconstructed, third);
                         var loaded = Load(save);
                         Check($"{name} survives two loads",
@@ -149,9 +216,8 @@ partial class Program
                         if (fault == "missing act3") damaged.Remove("act3");
                         else if (fault == "changed act3") damaged["act3"] = "51";
                         else damaged["inputs"][2] = null;
-                        State("OnSavedRunAbandoned");
                         string bad = damaged.ToJsonString();
-                        File.WriteAllText(primary, bad);
+                        WriteLegacyRecord(bad);
                         Check($"{label} {fault} leaves the only copy untouched",
                             !(bool)State("IsStitchedRun", Load(save)) && Notice() == "Corrupt" &&
                             File.ReadAllText(primary) == bad && !File.Exists(backup));
@@ -166,7 +232,7 @@ partial class Program
         }
         finally
         {
-            State("OnSavedRunAbandoned");
+            State("OnProfileChanged", 1);
             State("ClearDraft");
             dataDir.SetValue(null, dir);
             Call("Core.L10n", "SetLanguageOverrideForTest", (object)null);

@@ -13,198 +13,59 @@ using MegaCrit.Sts2.Core.Runs;
 
 namespace StitchtheSpire2.Core;
 
-/// <summary>
-/// The rooms a run with a given seed would have generated for one act.
-/// </summary>
-internal sealed class ActRoomReplayResult
-{
-    public RoomSet Rooms { get; init; } = null!;
+internal sealed record ActRoomReplayResult(RoomSet Rooms, List<AncientEventModel>? SharedAncientSubset,
+    RelicGrabBag? PlayerBag = null);
 
-    /// <summary>The shared-Ancient subset rolled for this act (null for Act 1).</summary>
-    public List<AncientEventModel>? SharedAncientSubset { get; init; }
-
-    /// <summary>Ascension 10 second boss, when this is the last act.</summary>
-    public EncounterModel? SecondBoss { get; init; }
-
-    /// <summary>
-    /// Every player's relic grab bag exactly as run start populated it from this
-    /// seed (the shared bag has already consumed the stream in front of them).
-    /// Shops pull from the back of that queue and relic rewards from the front,
-    /// so a stitched act installs these instead of letting the previous act's
-    /// leftovers decide what it sells. See <see cref="RelicBagStitch"/>.
-    /// </summary>
-    public IReadOnlyList<RelicGrabBag> PlayerBags { get; init; } = Array.Empty<RelicGrabBag>();
-}
-
-/// <summary>
-/// Reproduces <see cref="RunManager.GenerateRooms"/> for a seed that is not the
-/// live run's seed.
-///
-/// Vanilla generates every act's room pools once, at run start, from the single
-/// <c>up_front</c> stream, in a fixed order:
-///
-///   1. shared relic grab bag (RunManager.InitializeNewRun);
-///   2. each player's relic grab bag;
-///   3. shared-Ancient subsets for every act after Act 1;
-///   4. Act 1 rooms, Act 2 rooms, Act 3 rooms, ... (each consumes the same stream);
-///   5. the Ascension 10 second boss for the last act.
-///
-/// Only the map has its own per-act named stream (<c>act_N_map</c>). That is why
-/// a fresh <c>new Rng(seed, "up_front")</c> cannot reproduce a real run's rooms:
-/// it starts at counter 0 and skips steps 1-3 entirely.
-///
-/// So replay the same consumption from counter 0 and install the result. The
-/// relic-grab-bag step matters: vanilla pops the bags before generating rooms,
-/// so skipping it shifts every later draw (the pop depends on the unlock state,
-/// and on the character's relic-pool shape).
-/// </summary>
 internal static class ActRoomReplay
 {
-    /// <summary>
-    /// False when the startup self-check proved this build's replay does not
-    /// match the game's own generation. Act transitions then leave the act's
-    /// rooms and root seed alone (map-only stitching) instead of installing a
-    /// wrong RoomSet.
-    /// </summary>
-    private static bool _trusted = true;
+    public static bool Trusted { get; private set; } = true;
+    public static string Reason { get; private set; } = "";
 
+    internal static readonly FieldInfo? RoomsField = typeof(ActModel)
+        .GetField("_rooms", BindingFlags.Instance | BindingFlags.NonPublic);
     internal static readonly FieldInfo? SharedAncientSubsetField = typeof(ActModel)
         .GetField("_sharedAncientSubset", BindingFlags.Instance | BindingFlags.NonPublic);
 
-    /// <summary>Why replay was disabled, for the panel status line and the log.</summary>
-    public static string Reason { get; private set; } = "";
-
-    public static bool Trusted => _trusted;
-
-    /// <summary>Test hook: simulates a failed self-check.</summary>
-    internal static void SetTrustedForTest(bool trusted, string reason = "")
-    {
-        _trusted = trusted;
-        Reason = trusted ? "" : reason;
-    }
-
-    /// <summary>
-    /// Clears a previous run's untrusted verdict once that run ends, is
-    /// abandoned, switches profiles, or is replaced by another run.
-    /// </summary>
     internal static void Reset() => Restore(true);
 
-    /// <summary>
-    /// Restores a verdict, including one persisted in the active-run record. A
-    /// save written after a failed self-check must not become trusted again just
-    /// because the game was restarted.
-    /// </summary>
     internal static void Restore(bool trusted, string reason = "")
     {
-        _trusted = trusted;
+        Trusted = trusted;
         Reason = trusted ? "" : reason;
     }
 
-    /// <summary>
-    /// True when the replay reproduced the rooms vanilla just generated for the
-    /// run's own seed. A false result disables both room replay and the root
-    /// seed switch for the run; the map still stitches.
-    /// </summary>
     public static bool VerifyAgainstLiveRun(RunState run)
     {
+        Restore(false);
         try
         {
-            VerifyCore(run);
+            if (run.Acts.Count < 2 || !StitchState.Supports(run))
+                return MarkUntrusted("no supported room set to compare");
+
+            // Replay through the last act to include the second boss at Ascension 10.
+            Compute(run, run.Acts.Count - 1, run.Rng.StringSeed, out var acts);
+            for (int i = 0; i < acts.Count; i++)
+            {
+                if (!SameRooms(run.Acts[i].GetRoomsDebug(), acts[i].GetRoomsDebug()))
+                    return MarkUntrusted($"act {i + 1}: room ids differ");
+            }
+            Restore(true);
+            ModLog.Info("[StitchtheSpire2] opening room replay verified");
+            return true;
         }
         catch (Exception e)
         {
-            MarkUntrusted(-1, "replay threw: " + e.Message);
+            return MarkUntrusted("replay threw: " + e.Message);
         }
-
-        return _trusted;
     }
 
-    private static void VerifyCore(RunState run)
+    private static bool MarkUntrusted(string reason)
     {
-        _trusted = true;
-        Reason = "";
-        if (run.Acts.Count < 2 || !StitchState.Supports(run))
-        {
-            return;
-        }
-
-        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
-
-        // At run start the live acts were generated by vanilla from this very
-        // seed, so replaying the run's own seed must reproduce them exactly.
-        for (int i = 0; i < run.Acts.Count; i++)
-        {
-            ActRoomReplayResult? replay = TryCompute(run, i, run.Rng.StringSeed);
-            if (replay == null)
-            {
-                MarkUntrusted(i, "replay threw");
-                return;
-            }
-
-            if (!SameRooms(run.Acts[i].GetRoomsDebug(), replay.Rooms))
-            {
-                MarkUntrusted(i, "room ids differ");
-                return;
-            }
-        }
-
-        stopwatch.Stop();
-        ModLog.Info(
-            "[StitchtheSpire2] exact room replay verified against the run's own seed " +
-            $"in {stopwatch.Elapsed.TotalMilliseconds:F1} ms");
-    }
-
-    /// <summary>
-    /// Replaces this act's rooms with the ones seed <paramref name="seedText"/>
-    /// would have generated for it. Returns false (with a reason) when the
-    /// replay is untrusted or fails, so the caller can fall back.
-    /// </summary>
-    public static bool TryInstall(RunState run, int actIndex, string seedText, out string reason)
-    {
-        return TryInstall(run, actIndex, seedText, out reason, out _);
-    }
-
-    /// <summary>
-    /// Same as <see cref="TryInstall(RunState,int,string,out string)"/>, but also
-    /// hands back the replay so the caller can install the rest of the act from
-    /// it (the act transition uses <see cref="ActRoomReplayResult.PlayerBags"/>).
-    /// </summary>
-    public static bool TryInstall(
-        RunState run,
-        int actIndex,
-        string seedText,
-        out string reason,
-        out ActRoomReplayResult? replay)
-    {
-        reason = "";
-        replay = null;
-        if (!_trusted)
-        {
-            reason = "room replay is disabled for this run";
-            return false;
-        }
-
-        replay = TryCompute(run, actIndex, seedText);
-        if (replay == null)
-        {
-            reason = "replay failed";
-            return false;
-        }
-
-        if (InstallComputed(run, actIndex, replay, out reason))
-        {
-            return true;
-        }
-
-        replay = null;
+        Restore(false, reason);
+        ModLog.Warn($"[StitchtheSpire2] room replay failed ({reason}), only maps will follow the act seeds");
         return false;
     }
 
-    /// <summary>
-    /// Installs the rooms (and Ancient subset/second boss) of an already-computed
-    /// replay. Split out of <see cref="TryInstall"/> so one replay can drive both
-    /// the rooms and the relic queues of a stitched act.
-    /// </summary>
     internal static bool InstallComputed(
         RunState run,
         int actIndex,
@@ -215,13 +76,12 @@ internal static class ActRoomReplay
         try
         {
             ActModel act = run.Acts[actIndex];
-            // The second boss is already part of the computed RoomSet.
-            // Both setters replace references. Retain the originals even if
-            // a patched setter throws after making its assignment.
-            RoomSet originalRooms = act.GetRoomsDebug();
+            FieldInfo rooms = RoomsField
+                ?? throw new MissingFieldException(nameof(ActModel), "_rooms");
             FieldInfo subset = SharedAncientSubsetField
                 ?? throw new MissingFieldException(nameof(ActModel), "_sharedAncientSubset");
-            object? originalSubset = subset.GetValue(act);
+            var originalRooms = rooms.GetValue(act);
+            var originalSubset = subset.GetValue(act);
             try
             {
                 act.SetRooms(replay.Rooms);
@@ -229,11 +89,21 @@ internal static class ActRoomReplay
                 {
                     act.SetSharedAncientSubset(replay.SharedAncientSubset);
                 }
+
+                // A Harmony prefix can skip either setter. Vanilla stores the
+                // RoomSet directly and copies the candidates into a fresh list.
+                if (!ReferenceEquals(rooms.GetValue(act), replay.Rooms))
+                    throw new InvalidOperationException("SetRooms did not install the replayed rooms");
+                if (replay.SharedAncientSubset is { } expected &&
+                    (subset.GetValue(act) is not List<AncientEventModel> installed ||
+                     ReferenceEquals(installed, originalSubset) || !installed.SequenceEqual(expected)))
+                    throw new InvalidOperationException("SetSharedAncientSubset did not install the replayed candidates");
             }
             catch
             {
+                // A patched setter can also throw after writing. Bypass it on rollback.
                 subset.SetValue(act, originalSubset);
-                act.SetRooms(originalRooms);
+                rooms.SetValue(act, originalRooms);
                 throw;
             }
         }
@@ -243,6 +113,7 @@ internal static class ActRoomReplay
             return false;
         }
 
+        ModLog.Info($"[StitchtheSpire2] act {actIndex + 1} rooms ready");
         return true;
     }
 
@@ -250,7 +121,7 @@ internal static class ActRoomReplay
     {
         try
         {
-            return Compute(run, actIndex, seedText);
+            return Compute(run, actIndex, seedText, out _);
         }
         catch (Exception e)
         {
@@ -259,15 +130,11 @@ internal static class ActRoomReplay
         }
     }
 
-    private static ActRoomReplayResult Compute(RunState run, int actIndex, string seedText)
+    private static ActRoomReplayResult Compute(RunState run, int actIndex, string seedText, out List<ActModel> acts)
     {
         // Work on clones: GenerateRooms appends to the act's room set, so the
         // live acts must not be touched until the target act is installed.
-        var acts = new List<ActModel>(run.Acts.Count);
-        foreach (ActModel liveAct in run.Acts)
-        {
-            acts.Add(liveAct.CanonicalInstance.ToMutable());
-        }
+        acts = run.Acts.Select(act => act.CanonicalInstance.ToMutable()).ToList();
 
         // StartRunLobby rolls the first region before UpFront runs. Replaying
         // the wrong region can change the number of encounter draws. Keep
@@ -288,49 +155,37 @@ internal static class ActRoomReplay
             }
         }
 
-        // Same constructor vanilla uses: RunRngSet(seed).UpFront.
-        Rng rng = new RunRngSet(seedText).UpFront;
-
-        // RunManager.InitializeNewRun pops the relic grab bags before it calls
-        // GenerateRooms, and those pops consume the same up_front stream. Keep the
-        // bags: a stitched act installs them so its shops and relic rewards follow
-        // this seed instead of continuing the previous act's queue.
+        // Vanilla draws from one stream for the shared bag, player bag,
+        // Ancient subsets and all rooms, in that order.
+        var rng = new RunRngSet(seedText).UpFront;
         var sharedBag = new RelicGrabBag();
         sharedBag.Populate(ModelDb.RelicPool<SharedRelicPool>().GetUnlockedRelics(run.UnlockState), rng);
-        var playerBags = new List<RelicGrabBag>(run.Players.Count);
-        foreach (MegaCrit.Sts2.Core.Entities.Players.Player player in run.Players)
-        {
-            var bag = new RelicGrabBag();
-            bag.Populate(player, rng);
-            playerBags.Add(bag);
-        }
+        var playerBag = new RelicGrabBag();
+        playerBag.Populate(run.Players.Single(), rng);
 
-        // RunManager.GenerateRooms: shared-Ancient subsets for every act after
-        // Act 1 first, then the acts themselves in order.
         List<AncientEventModel> pool = run.UnlockState.SharedAncients.ToList().UnstableShuffle(rng);
-        var subsets = new List<AncientEventModel>?[acts.Count];
+        List<AncientEventModel>? targetSubset = null;
         for (int i = 1; i < acts.Count; i++)
         {
             int count = rng.NextInt(pool.Count + 1);
             List<AncientEventModel> subset = pool.Take(count).ToList();
             pool = pool.Except(subset).ToList();
             acts[i].SetSharedAncientSubset(subset);
-            subsets[i] = subset;
+            if (i == actIndex) targetSubset = subset;
         }
 
-        bool isMultiplayer = run.Players.Count > 1;
-        bool isBlitz = run.GameMode == GameMode.Blitz;
         bool tutorial = RunManager.Instance?.ShouldApplyTutorialModifications() ?? false;
-        for (int i = 0; i < acts.Count; i++)
+        // Later rooms cannot affect the target. The opening self-check
+        // requests the last act and still compares every room.
+        for (int i = 0; i <= actIndex; i++)
         {
-            acts[i].GenerateRooms(rng, run.UnlockState, isMultiplayer, isBlitz);
+            acts[i].GenerateRooms(rng, run.UnlockState, isMultiplayer: false, isBlitz: false);
             if (tutorial)
             {
                 acts[i].ApplyDiscoveryOrderModifications(run.UnlockState);
             }
         }
 
-        EncounterModel? secondBoss = null;
         if (actIndex == acts.Count - 1 &&
             RunManager.Instance?.AscensionManager.HasLevel(AscensionLevel.DoubleBoss) == true)
         {
@@ -340,72 +195,22 @@ internal static class ActRoomReplay
                 .ToList();
             if (otherBosses.Count > 0)
             {
-                secondBoss = rng.NextItem(otherBosses);
-                // Keep the captured RoomSet identical to what the game would
-                // have produced: the self-check compares the second boss too.
-                last.SetSecondBossEncounter(secondBoss);
+                last.SetSecondBossEncounter(rng.NextItem(otherBosses));
             }
         }
 
-        return new ActRoomReplayResult
-        {
-            Rooms = acts[actIndex].GetRoomsDebug(),
-            SharedAncientSubset = subsets[actIndex],
-            SecondBoss = secondBoss,
-            PlayerBags = playerBags
-        };
+        return new(acts[actIndex].GetRoomsDebug(), targetSubset, playerBag);
     }
 
-    internal static bool SameRooms(RoomSet live, RoomSet replayed)
-    {
-        return SameIds(live.events, replayed.events)
-            && SameIds(live.normalEncounters, replayed.normalEncounters)
-            && SameIds(live.eliteEncounters, replayed.eliteEncounters)
-            && live.Boss.Id.ToString() == replayed.Boss.Id.ToString()
-            && SameAncient(live, replayed)
-            && (live.SecondBoss?.Id.ToString() ?? "") == (replayed.SecondBoss?.Id.ToString() ?? "");
-    }
+    internal static bool SameRooms(RoomSet live, RoomSet replayed) =>
+        SameIds(live.events, replayed.events) &&
+        SameIds(live.normalEncounters, replayed.normalEncounters) &&
+        SameIds(live.eliteEncounters, replayed.eliteEncounters) &&
+        live.Boss.Id.ToString() == replayed.Boss.Id.ToString() &&
+        live.SecondBoss?.Id.ToString() == replayed.SecondBoss?.Id.ToString() &&
+        live.HasAncient == replayed.HasAncient &&
+        (!live.HasAncient || live.Ancient.Id.ToString() == replayed.Ancient.Id.ToString());
 
-    /// <summary>
-    /// Act 1 has no Ancient when Neow is not spawned, so <see cref="RoomSet.Ancient"/>
-    /// throws in that case; compare presence first.
-    /// </summary>
-    private static bool SameAncient(RoomSet live, RoomSet replayed)
-    {
-        if (live.HasAncient != replayed.HasAncient)
-        {
-            return false;
-        }
-        return !live.HasAncient || live.Ancient.Id.ToString() == replayed.Ancient.Id.ToString();
-    }
-
-    private static bool SameIds<T>(IReadOnlyList<T> a, IReadOnlyList<T> b) where T : AbstractModel
-    {
-        if (a.Count != b.Count)
-        {
-            return false;
-        }
-
-        for (int i = 0; i < a.Count; i++)
-        {
-            if (a[i].Id.ToString() != b[i].Id.ToString())
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    private static void MarkUntrusted(int actIndex, string why)
-    {
-        _trusted = false;
-        Reason = actIndex >= 0
-            ? $"act {actIndex + 1}: {why}"
-            : why;
-        ModLog.Warn(
-            $"[StitchtheSpire2] exact room replay did not match the live run ({Reason}); " +
-            "only maps follow the per-act seeds for this run. " +
-            "This usually means the game's generation order changed.");
-    }
+    private static bool SameIds<T>(IEnumerable<T> first, IEnumerable<T> second) where T : AbstractModel =>
+        first.Select(model => model.Id.ToString()).SequenceEqual(second.Select(model => model.Id.ToString()));
 }

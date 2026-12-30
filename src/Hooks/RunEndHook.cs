@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using HarmonyLib;
 using MegaCrit.Sts2.Core.Runs;
 using StitchtheSpire2.Core;
 
@@ -7,32 +8,28 @@ namespace StitchtheSpire2.Hooks;
 /// <summary>
 /// The run is over. Only a victory or a voluntary abandon removes the
 /// active-run record; an ordinary death, quitting, or restarting leaves it
-/// alone. The game's own current-run save has already been deleted for a
-/// victory/abandon, so there is nothing left to continue.
+/// alone. Keep both records if the game couldn't delete its save.
 ///
-/// RunManager has no RunEnded event in this build, so this stays a postfix.
+/// Remember which run entered OnEnded. A skipped or duplicate call cannot
+/// authorize removal of a later run's files.
 /// </summary>
-internal sealed class RunEndHook : ModHook
+internal static class RunEndHook
 {
-    public override string Component => "run end";
-
-    protected override IEnumerable<HookBinding> CreateBindings()
+    internal static IEnumerable<HookBinding> Bindings()
     {
-        yield return new HookBinding
-        {
-            Id = "RunManager.OnEnded",
-            PatchType = typeof(RunEndHook),
-            Critical = true,
-            ResolveTarget = () => HookPatch.Find(
-                typeof(RunManager),
-                nameof(RunManager.OnEnded),
-                typeof(bool)),
-            Apply = HookPatch.Postfix(typeof(RunEndHook), nameof(AfterEnded))
-        };
+        yield return new("RunManager.OnEnded", critical: true,
+            static () => AccessTools.Method(typeof(RunManager), nameof(RunManager.OnEnded), [typeof(bool)]),
+            prefix: static () => BeforeEnded,
+            postfix: static () => AfterEnded);
     }
 
-    private static void AfterEnded(RunManager __instance, bool __0)
+    private static void BeforeEnded(RunManager __instance, out RunState? __state) =>
+        __state = __instance.HasRunEnded ? null : __instance.DebugOnlyGetState();
+
+    private static void AfterEnded(RunManager __instance, bool __0, RunState? __state, bool __runOriginal)
     {
-        StitchState.OnRunEnded(__0, __instance.IsAbandoned, __instance.DebugOnlyGetState());
+        if (!__runOriginal || __state == null || !__instance.HasRunEnded ||
+            !ReferenceEquals(__instance.DebugOnlyGetState(), __state)) return;
+        StitchState.OnRunEnded(__0, __instance.IsAbandoned, __state);
     }
 }

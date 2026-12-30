@@ -2,97 +2,16 @@
 
 ## Verify — the release gate
 
-`tests/Verify` runs 896 checks on Windows outside the game. It loads the built
-`StitchtheSpire2.dll` alongside the game assemblies and calls the mod's
-own `ModEntry.InstallHooks`. The suite compares room replay, relic queues
-and shop stock with fresh runs. It also checks how the mod manages seed
-files, validates versions, restores replay results, handles startup
-failures, reports health changes and translates the interface.
+`tests/Verify` runs 1,519 offline checks on Windows. It loads the built
+`StitchtheSpire2.dll` and game assemblies, then installs the same hooks as
+the game through `ModEntry.InstallHooks`. The suite models one singleplayer
+game instance with one writer to the mod directory.
+`DataDirectoryOverride` and `ProfileIdOverride` direct mod files to
+temporary test profiles. The [manual matrix](../docs/TEST-MATRIX.md)
+covers Godot rendering, input handling and actual gameplay.
 
-For seeds 2–101, the verifier compares both later acts with rooms generated
-by the game. It tests 1 → 19 → 22 at A10, profiles with few unlocks, a fixed
-first region, reward odds, replay failures and a failure partway through
-room installation. It also checks Continue with a blank third act and
-verifies that Blitz and Daily ignore the draft.
-
-`StreamChecks.cs` compares the counter and the next three draws of each
-run and player random stream across act changes and reloads. It checks
-all three modes, remaining relics and reward odds. It also interrupts a
-restore to check that the streams roll back and the Act 3 map still uses
-the opening seed, both before and after a reload.
-
-`RecordIdentityChecks.cs` starts two runs with the same seed at different
-times. It checks which records Continue accepts and verifies that an
-older backup cannot overwrite a record from an incompatible version.
-
-`OccupiedFileChecks.cs` holds seed files open during act transitions,
-edits and abandonment. It checks that the latest change survives a
-restart with both copies locked and that delayed writes respect external
-edits. It also tests history updates while an exclusive lock blocks reads.
-
-`QueuedWriteChecks.cs` locks the primary, backup and their staging files
-on Windows. It copies the files while readers still hold the locks, then
-checks which change survives a restart, abandonment or a new run.
-`OrphanStageChecks.cs` interrupts cleanup after abandonment and restarts
-with a staging slot still locked. It checks that cleanup resumes after
-unlock, keeps the history entry and leaves another profile's recoverable
-update and unrelated files alone. It also checks that a delayed cleanup
-leaves a new or rewritten `.pending.next` available for Continue.
-`StagedHistoryChecks.cs` checks that a restart restores the latest settings,
-merges all queued history entries and leaves the other profile alone.
-`RecordRecoveryChecks.cs` puts the primary ahead of or behind the game
-save and checks both Continue and main-menu history. It also tests six
-kinds of conflicting backup.
-
-`PendingConflictChecks.cs` blocks reads of the latest pending history
-file and replaces the primary without changing its size or modification
-time. `SettingsRecoveryChecks.cs` verifies that editing one control after
-a blocked startup read keeps the other settings intact.
-
-`ProgressChecks.cs` checks menu abandonment after multiplayer and replays,
-including a locked primary, a mismatched backup and a real multiplayer
-save. It changes individual inputs, RNG bits and relic positions, then
-compares the recovered records with the undamaged copy. It also reloads
-saves from both sides of a backward transition.
-
-`JumpChecks.cs` skips Act 2, revisits it from Act 3 and checks the
-Ancient, random streams and relic order after reload. It covers early
-1.1 records that never saved the opening streams on a direct jump.
-
-`LegacyInputChecks.cs` covers all six 1.0.x releases, including damaged
-records, old histories without literal input and fields left blank.
-`BacktrackChecks.cs` forces backward transitions and checks the rooms,
-map, random streams, odds and remaining relics after reloading.
-
-`RelicSnapshotChecks.cs` removes whole queues and individual relics from
-the snapshot. It checks recovery against the next actual relic draw and
-verifies that a player can still resume with an exhausted queue.
-
-`AncientChecks.cs` pairs each Act 2 seed from 2 through 101 with every
-different Act 3 seed in that range. At both A0 and A10, 110 of the 9,900
-pairs repeated an Ancient with the option off. None did with it on.
-The verifier checks that replacements leave other rooms and random
-streams intact, then tests reloading with a blank or explicit ACT3.
-
-`DreadChecks.cs` compares a Custom Dread run at A10 with fresh runs for
-seeds 19 and 22. It calls the game's Dread callbacks on act entry and
-reload, suppressing only the log calls that need Godot. It checks maps,
-Dominions, both final bosses, relic order, save recovery and Run History.
-It also checks that replacing a repeated Ancient in 1 → 4 → 2 preserves
-the map, both bosses and the Dominion, and that Standard and Dread
-reject each other's records. The lobby tests submit spaces in ACT1 and
-check that the game picks a random seed and keeps stitching after Continue.
-
-For both modes, the verifier loads a 1.0.5 record from the primary file
-and then from the backup alone. Both copies must retain the original
-seeds and game mode, reset streams each act and allow repeat Ancients.
-
-`OutcomeChecks.cs` uses Deadly Events with 1 → 48 and tests save recovery
-with 1 → 19 → 22 through the game's serialization methods. It checks the
-next shuffle and shop rolls, malformed and mismatched records, write
-failures, legacy upgrades, original inputs and localized status text.
-It also forces a relic install failure. Godot layout and actual gameplay
-remain in the [manual matrix](../docs/TEST-MATRIX.md).
+Run the script from the repository root. To run the verifier directly,
+build the mod in Release first.
 
 ```powershell
 ./scripts/verify.ps1
@@ -101,10 +20,140 @@ cd tests/Verify
 dotnet run -c Release
 ```
 
-The verifier finds the mod at `<repo>/bin/Release/net9.0/StitchtheSpire2.dll`.
-Set `STITCH_MOD_DLL` to point at another build, and `STITCH_MANIFEST` to point
-at a different `StitchtheSpire2.json`. The game assemblies default to the Steam
-path in `Program.cs`; set `STS2_DIR` to override it.
+The verifier defaults to `<repo>/bin/Release/net9.0/StitchtheSpire2.dll`
+and the repository's `StitchtheSpire2.json`. Set `STITCH_MOD_DLL` or
+`STITCH_MANIFEST` to test another file. If an explicit path is invalid,
+verification fails instead of using the default.
+
+Use `STS2_DIR` or pass `-Sts2Dir` to select the directory containing the
+game assemblies. By default the verifier uses the Steam path in
+`Program.cs`. The script resolves relative paths from the caller's
+working directory. To check precedence, run this command from the repository
+root with your game directory. The wrapper sets an invalid environment
+path, runs the suite with an explicit directory and checks that the
+script restores the previous setting.
+
+```powershell
+./tests/VerifyPath.ps1 -Sts2Dir "E:\Steam\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64"
+```
+
+Run `./tests/VerifyPackage.ps1` separately to check packaging. It uses a
+temporary directory and a stub build. It checks missing files, malformed
+checksum lines, rollback after a locked output on Windows and the final
+ZIP and checksum. It also checks that an existing `dist/staging` stays
+untouched.
+
+### Startup and run setup
+
+* The guard checks 21 bindings across nine components. It verifies each
+  callback's Harmony ID, target and patch type.
+  Missing a required singleplayer callback disables stitching. A missing
+  optional lobby callback reports `Degraded`. Swapping two postfixes
+  from the same class must also fail the check.
+* `LobbySeedChecks.cs` and `ConfirmationChecks.cs` cover mode changes,
+  the expanded and collapsed panel, blank ACT1 and edits during the fade.
+  Seeds, original spelling, starting region and options come from the
+  confirmation. Another lobby, mode or profile can't reuse it. Blitz
+  and Daily ignore the draft. Multiplayer must leave singleplayer
+  drafts and records alone. Editing a draft should create no file.
+  Restarting should clear the fields and leave any legacy
+  `run_seeds.json` untouched.
+* `OpeningReplayChecks.cs` verifies all three acts in one replay without
+  changing live rooms, relic queues or streams. The opening record
+  must carry the final verdict. A mismatch or exception leaves only
+  maps stitched, including after Continue. The tests check that the
+  success logs appear only after a match or a successful room install.
+
+### Rooms, streams and rewards
+
+* With ACT1 fixed at `1`, the verifier compares both later acts with
+  fresh runs for seeds 2–101. It also covers few unlocks, a fixed first
+  region and A10's second final boss. `DreadChecks.cs` compares maps,
+  bosses and Dominions at A10 for `1 / 19 / 22` before and after Continue.
+  Standard and Dread must reject each other's records.
+* `AncientChecks.cs` tests every ordered pair of different ACT2 and ACT3
+  seeds from 2 through 101 at A0 and A10. At each difficulty, 110 of
+  9,900 pairs repeated an Ancient with avoidance off and none did with
+  it on. The tests check the other rooms and streams, reloads, blank
+  ACT3 and fallback to the opening rooms after a failed switch.
+* `StreamChecks.cs` compares counters and the next three draws for
+  each run and player stream across transitions and reloads under all
+  three policies. It also skips or redirects player initialization
+  and checks rollback, including a reset to the same seed. Skipping
+  either room setter on the live act must restore the original rooms,
+  shared Ancients, streams and odds. The map-only result must survive
+  a reload. A failed restore must roll back the streams while a blank
+  ACT3 still uses the opening map seed. `SpoilsMapChecks.cs` checks
+  the actual map generator for full and map-only switches.
+* `RelicSnapshotChecks.cs` tests damaged snapshots and exhausted queues.
+  `OutcomeChecks.cs` covers save round trips, reward odds, Deadly Events,
+  relic installation failures and localized notices. The verifier also
+  compares relic order and shop stock with fresh runs.
+
+### Continue and run end
+
+* `LegacyInputChecks.cs` covers all six 1.0.x releases, including older
+  histories without literal inputs. It checks the full menu abandon
+  sequence before Continue, including conflicting v1.0.3 switch masks.
+  Upgrades keep Standard or Dread, reset streams each act and allow
+  repeated Ancients. The v1.0.0 and v1.0.3 cases keep each file read-only
+  in turn, then resume the same act or advance to Act 3 before reloading.
+* `LegacyMenuChecks.cs` abandons a v1.1.0 save before Continue. It
+  checks history and cleanup for identical copies, a lone backup, a
+  different start time, an invalid checksum and conflicting options.
+  Both legacy suites cover an interrupted upgrade and a later write
+  failure after both copies upgraded. They check one or two missed
+  transitions, menu abandonment before and after restart, unrelated
+  records and recovery on Continue.
+* `RecordIdentityChecks.cs` and `RecordRecoveryChecks.cs` test matching
+  both records to the saved run. They cover incompatible versions,
+  conflicting IDs, missing or repeated fields, invalid Unicode, partial
+  files and older records with different replay verdicts or options.
+  Mixed v1.1.0 and v1.1.1 pairs with conflicting options or a run ID
+  in only one file must survive in either order. If a lock blocks
+  comparison, Continue must leave both copies alone. The tests also
+  cover two starts in the same second and a v1.1.0 opening write that
+  left only a backup and a pending update beside an older primary.
+  Reading two intact copies should preserve their timestamps.
+* `ProgressChecks.cs` loads the last Act 2 save and the first Act 3 save
+  with the same timestamp. It checks the next shuffle and relic, changes
+  individual inputs and snapshot fields, and verifies that an unexpected
+  act change leaves the last good records intact.
+* `VisitRecoveryChecks.cs` checks Continue and menu abandon when either
+  file trails the game or the mod has already recorded a later act.
+  A saved Act 2 room list must match the recorded departure even when
+  the seed and player RNG agree. A read-only copy cannot bring back a discarded
+  shuffle when the player loads Act 1 and plays forward again, including
+  a v1.1.0 save where only one file reached Act 2.
+* `ActiveOwnershipChecks.cs` covers successive runs in one profile, a
+  cancelled abandonment and records replaced between menu callbacks.
+  Abandoning a later ordinary run must preserve earlier records without
+  an ID and avoid a false save warning.
+  The suite checks that late callbacks can't delete a newer run and
+  that winning or abandoning leaves records available if the game
+  still has a save or backup, or is still saving. It covers an opening
+  write that reached only one file, a missing copy during play, a
+  blocked Act 2 transition and a restored save with a stale deletion
+  request or damaged pending record.
+
+### Locked files and recovery
+
+* `FileStoreChecks.cs` checks history merging by start time, the
+  300-entry limit, unknown game modes and profile isolation. Repeated
+  edits to a busy file should leave one pending update. The next read
+  should merge it after the file becomes writable.
+* `StageRecoveryChecks.cs` loads linked edits from older versions,
+  rejects stale or malformed updates and protects restored files
+  with the same size and timestamp as the originals. It checks that
+  incomplete history updates cannot replace a good row on read or write.
+* `SettingsRecoveryChecks.cs` checks what the player saw at confirmation,
+  invalid settings, read-only files and independent edits to each option.
+  It also verifies that a pending choice survives a restart and reaches
+  disk when the player opens Settings after the lock clears.
+
+The supported workflow assumes the game is closed when someone edits
+or replaces files. Settings and history tests cover changes from this
+game instance, including pending work recovered after a restart.
 
 ## Probes — local-only experiments
 

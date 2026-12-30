@@ -17,7 +17,7 @@ internal static class RelicBagStitch
 {
     public static int TryInstall(RunState run, ActRoomReplayResult replay, out string reason)
     {
-        if (replay.PlayerBags.Count != 1)
+        if (replay.PlayerBag == null)
         {
             reason = "expected one replayed player queue";
             return -1;
@@ -25,7 +25,7 @@ internal static class RelicBagStitch
 
         try
         {
-            return TryInstallOrder(run, CaptureOrder(replay.PlayerBags[0]), out reason);
+            return TryInstallOrder(run, CaptureOrder(replay.PlayerBag), out reason);
         }
         catch (Exception e)
         {

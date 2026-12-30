@@ -12,33 +12,53 @@ using MegaCrit.Sts2.Core.Saves.Runs;
 
 namespace StitchtheSpire2.Core;
 
+// Keep the relic IDs needed to compare the snapshot with the selected save.
+internal sealed class SavedRelics
+{
+    private readonly Dictionary<RelicRarity, HashSet<string>> _remaining = new();
+    private readonly HashSet<string> _ids = new(StringComparer.Ordinal);
+
+    internal SavedRelics(SerializableRelicGrabBag bag)
+    {
+        foreach (var (rarity, ids) in bag.RelicIdLists)
+        {
+            _remaining[rarity] = ids.Where(id =>
+            {
+                var relic = ModelDb.GetByIdOrNull<RelicModel>(id);
+                return relic?.Rarity == rarity && relic.GetType().Assembly == typeof(RelicModel).Assembly;
+            }).Select(id => id.ToString()).ToHashSet(StringComparer.Ordinal);
+            _ids.UnionWith(_remaining[rarity]);
+        }
+    }
+
+    // A singleplayer bag can lose relics after capture. Every surviving
+    // vanilla relic of the same rarity must still occur in the snapshot.
+    internal bool Fits(RelicRarity rarity, string[] queue) =>
+        !_remaining.TryGetValue(rarity, out var ids) || ids.IsSubsetOf(queue);
+
+    internal string[] Ids() => _ids.Order(StringComparer.Ordinal).ToArray();
+
+    internal bool Fits(string[] available) => _ids.IsSubsetOf(available);
+
+    internal bool ContainsAll(string[] later) => _ids.IsSupersetOf(later);
+}
+
 internal sealed class RunSeedSnapshot
 {
     // SerializableRng exposes fields, which the sidecar serializer skips.
-    internal sealed class StreamState
+    internal sealed record StreamState(
+        [property: JsonPropertyName("counter"), JsonRequired] int Counter,
+        [property: JsonPropertyName("state0"), JsonRequired] ulong State0,
+        [property: JsonPropertyName("state1"), JsonRequired] ulong State1,
+        [property: JsonPropertyName("state2"), JsonRequired] ulong State2,
+        [property: JsonPropertyName("state3"), JsonRequired] ulong State3)
     {
-        [JsonPropertyName("counter")] public required int Counter { get; init; }
-        [JsonPropertyName("state0")] public required ulong State0 { get; init; }
-        [JsonPropertyName("state1")] public required ulong State1 { get; init; }
-        [JsonPropertyName("state2")] public required ulong State2 { get; init; }
-        [JsonPropertyName("state3")] public required ulong State3 { get; init; }
-
-        internal static StreamState From(SerializableRng rng) => new()
-        {
-            Counter = rng.counter,
-            State0 = rng.state0,
-            State1 = rng.state1,
-            State2 = rng.state2,
-            State3 = rng.state3
-        };
+        internal static StreamState From(SerializableRng rng) =>
+            new(rng.counter, rng.state0, rng.state1, rng.state2, rng.state3);
 
         internal SerializableRng ToSerializable() => new()
         {
-            counter = Counter,
-            state0 = State0,
-            state1 = State1,
-            state2 = State2,
-            state3 = State3
+            counter = Counter, state0 = State0, state1 = State1, state2 = State2, state3 = State3
         };
 
         internal bool IsValid() => Counter >= 0 && (State0 | State1 | State2 | State3) != 0;
@@ -93,46 +113,14 @@ internal sealed class RunSeedSnapshot
     private static readonly RelicRarity[] BagRarities =
         [RelicRarity.Common, RelicRarity.Uncommon, RelicRarity.Rare, RelicRarity.Shop];
 
-    private bool ValidRelicOrder(SerializableRelicGrabBag? savedBag)
-    {
-        if (RelicOrder == null || RelicOrder.Any(pair => !Enum.IsDefined(pair.Key) ||
-            pair.Value == null || pair.Value.Any(string.IsNullOrWhiteSpace)))
-        {
-            return false;
-        }
+    // The game keeps a key even after the last draw of that rarity.
+    private bool ValidRelicOrder(SavedRelics? bag) =>
+        RelicOrder != null &&
+        RelicOrder.All(pair => Enum.IsDefined(pair.Key) && pair.Value != null &&
+            !pair.Value.Any(string.IsNullOrWhiteSpace)) &&
+        BagRarities.All(rarity => RelicOrder.TryGetValue(rarity, out var queue) && bag?.Fits(rarity, queue) != false);
 
-        foreach (var rarity in BagRarities)
-        {
-            // The game keeps a key even after the last draw of that rarity.
-            if (!RelicOrder.TryGetValue(rarity, out var queue))
-            {
-                return false;
-            }
-            if (savedBag?.RelicIdLists == null || !savedBag.RelicIdLists.TryGetValue(rarity, out var remaining))
-            {
-                continue;
-            }
-
-            // The singleplayer bag only shrinks. Check the surviving vanilla IDs
-            // without reconstructing unlocks, modifier exclusions or earlier draws.
-            var captured = queue.ToHashSet(StringComparer.Ordinal);
-            foreach (var id in remaining)
-            {
-                if (captured.Contains(id.ToString()))
-                {
-                    continue;
-                }
-                var relic = ModelDb.GetByIdOrNull<RelicModel>(id);
-                if (relic?.Rarity == rarity && relic.GetType().Assembly == typeof(RelicModel).Assembly)
-                {
-                    return false;
-                }
-            }
-        }
-        return true;
-    }
-
-    internal bool IsValidFor(string runSeed, SerializableRelicGrabBag? savedBag = null) =>
+    internal bool IsValidFor(string runSeed, SavedRelics? savedBag = null) =>
         !string.IsNullOrWhiteSpace(runSeed) && Seed == runSeed && RootSeed == StitchState.RootSeedFor(runSeed) &&
         PlayerSeed == StringHelper.GetDeterministicHashCode(runSeed) &&
         Complete(RunRngs) && Complete(PlayerRngs) && ValidRelicOrder(savedBag);

@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using HarmonyLib;
 using MegaCrit.Sts2.Core.Nodes.Screens.RunHistoryScreen;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
@@ -19,36 +20,17 @@ namespace StitchtheSpire2.Hooks;
 /// Both bindings are decorative: losing either leaves the mod's stitching
 /// intact and only costs the history labels.
 /// </summary>
-internal sealed class RunHistoryHook : ModHook
+internal static class RunHistoryHook
 {
-    public override string Component => "run history";
-
-    protected override IEnumerable<HookBinding> CreateBindings()
+    internal static IEnumerable<HookBinding> Bindings()
     {
-        yield return new HookBinding
-        {
-            Id = "RunHistoryUtilities.CreateRunHistoryEntry",
-            PatchType = typeof(RunHistoryHook),
-            Critical = false,
-            // The parameter list includes PlatformType and other save types the
-            // hook itself never names; the method has one overload.
-            ResolveTarget = () => HookPatch.FindAny(
-                typeof(RunHistoryUtilities),
-                nameof(RunHistoryUtilities.CreateRunHistoryEntry)),
-            Apply = HookPatch.Postfix(typeof(RunHistoryHook), nameof(AfterRunHistoryCreated))
-        };
+        yield return new("RunHistoryUtilities.CreateRunHistoryEntry", critical: false,
+            static () => AccessTools.Method(typeof(RunHistoryUtilities), nameof(RunHistoryUtilities.CreateRunHistoryEntry)),
+            postfix: static () => AfterRunHistoryCreated);
 
-        yield return new HookBinding
-        {
-            Id = "NMapPointHistory.LoadHistory",
-            PatchType = typeof(RunHistoryHook),
-            Critical = false,
-            ResolveTarget = () => HookPatch.Find(
-                typeof(NMapPointHistory),
-                nameof(NMapPointHistory.LoadHistory),
-                typeof(RunHistory)),
-            Apply = HookPatch.Postfix(typeof(RunHistoryHook), nameof(AfterHistoryLoaded))
-        };
+        yield return new("NMapPointHistory.LoadHistory", critical: false,
+            static () => AccessTools.Method(typeof(NMapPointHistory), nameof(NMapPointHistory.LoadHistory), [typeof(RunHistory)]),
+            postfix: static () => AfterHistoryLoaded);
     }
 
     private static void AfterRunHistoryCreated(SerializableRun __0)

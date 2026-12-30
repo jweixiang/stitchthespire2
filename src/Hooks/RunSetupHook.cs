@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using HarmonyLib;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Multiplayer.Game.Lobby;
 using MegaCrit.Sts2.Core.Models;
@@ -21,71 +22,36 @@ namespace StitchtheSpire2.Hooks;
 /// singleplayer Custom Run, force the ACT1 field into the lobby so the run
 /// always uses the seed the box shows.
 ///
-/// Once the run exists, snapshot the Custom Run fields into the active-run
-/// record. Act 1's actual seed comes from the run itself (it may have been
-/// randomized by the game); ACT2/ACT3 are taken from the draft. The record is
-/// only written when the panel is expanded and ACT2/ACT3 call for stitching, so
-/// a collapsed or normal run never clobbers it.
+/// Capture the Custom Run fields at confirmation, before the screen fades.
+/// After the game generates the rooms, check them and save the final verdict.
+/// A collapsed or ordinary run leaves the previous record alone.
 ///
 /// A multiplayer run drops any in-memory singleplayer ownership, so it can
 /// never stitch and its end can never delete the singleplayer record.
 /// </summary>
-internal sealed class RunSetupHook : ModHook
+internal static class RunSetupHook
 {
-    public override string Component => "run setup";
-
-    protected override IEnumerable<HookBinding> CreateBindings()
+    internal static IEnumerable<HookBinding> Bindings()
     {
-        yield return new HookBinding
-        {
-            Id = "NCustomRunScreen.BeginRun",
-            PatchType = typeof(RunSetupHook),
-            Critical = true,
-            ResolveTarget = () => HookPatch.FindAny(typeof(NCustomRunScreen), "BeginRun"),
-            Apply = HookPatch.Prefix(typeof(RunSetupHook), nameof(CaptureFirstAct))
-        };
+        yield return new("NCustomRunScreen.BeginRun", critical: true,
+            static () => AccessTools.Method(typeof(NCustomRunScreen), nameof(NCustomRunScreen.BeginRun)),
+            prefix: static () => CaptureFirstAct);
 
         // Optional: without it the lobby may keep a stale ACT1 seed, but the
-        // run itself still works (BeginRun logs the mismatch).
-        yield return new HookBinding
-        {
-            Id = "StartRunLobby.BeginRunForAllPlayersIfAllReady",
-            PatchType = typeof(RunSetupHook),
-            Critical = false,
-            ResolveTarget = () => HookPatch.Find(
-                typeof(StartRunLobby),
-                "BeginRunForAllPlayersIfAllReady"),
-            Apply = HookPatch.Prefix(typeof(RunSetupHook), nameof(ForceDraftAct1Seed))
-        };
+        // run itself still works (BeginConfirmedRun logs the mismatch).
+        yield return new("StartRunLobby.BeginRunForAllPlayersIfAllReady", critical: false,
+            static () => AccessTools.Method(typeof(StartRunLobby), "BeginRunForAllPlayersIfAllReady", []),
+            prefix: static () => ForceDraftAct1Seed);
 
-        yield return new HookBinding
-        {
-            Id = "RunManager.SetUpNewSingleplayer",
-            PatchType = typeof(RunSetupHook),
-            Critical = true,
-            ResolveTarget = () => HookPatch.Find(
-                typeof(RunManager),
-                nameof(RunManager.SetUpNewSingleplayer),
-                typeof(RunState),
-                typeof(bool),
-                typeof(DateTimeOffset?)),
-            Apply = HookPatch.Postfix(typeof(RunSetupHook), nameof(AfterSingleplayerSetup))
-        };
+        yield return new("RunManager.SetUpNewSingleplayer", critical: true,
+            static () => AccessTools.Method(typeof(RunManager), nameof(RunManager.SetUpNewSingleplayer),
+                [typeof(RunState), typeof(bool), typeof(DateTimeOffset?)]),
+            postfix: static () => AfterSingleplayerSetup);
 
-        yield return new HookBinding
-        {
-            Id = "RunManager.SetUpNewMultiplayer",
-            PatchType = typeof(RunSetupHook),
-            Critical = false,
-            ResolveTarget = () => HookPatch.Find(
-                typeof(RunManager),
-                nameof(RunManager.SetUpNewMultiplayer),
-                typeof(RunState),
-                typeof(StartRunLobby),
-                typeof(bool),
-                typeof(DateTimeOffset?)),
-            Apply = HookPatch.Postfix(typeof(RunSetupHook), nameof(AfterMultiplayerSetup))
-        };
+        yield return new("RunManager.SetUpNewMultiplayer", critical: false,
+            static () => AccessTools.Method(typeof(RunManager), nameof(RunManager.SetUpNewMultiplayer),
+                [typeof(RunState), typeof(StartRunLobby), typeof(bool), typeof(DateTimeOffset?)]),
+            postfix: static () => AfterMultiplayerSetup);
     }
 
     private static void ForceDraftAct1Seed(StartRunLobby __instance)
@@ -117,53 +83,39 @@ internal sealed class RunSetupHook : ModHook
         }
     }
 
-    // The lobby knows whether a selection was forced, even if the seed would
-    // have rolled that same act. Capture it before the game records discovery.
-    private static string? _fixedFirstActSeed;
+    // Each lobby owns its modifier list. The game passes the same instance
+    // through the fade-out to RunState, even when the list is empty.
+    private static (IReadOnlyList<ModifierModel> Modifiers, StitchState.RunSelection Selection)? _confirmed;
 
-    private static void CaptureFirstAct(NCustomRunScreen __instance, string __0, List<ActModel> __1)
+    private static void CaptureFirstAct(NCustomRunScreen __instance, string __0,
+        List<ActModel> __1, IReadOnlyList<ModifierModel> __2)
     {
-        _fixedFirstActSeed = null;
+        _confirmed = null;
         StartRunLobby lobby = __instance.Lobby;
-        if (!ModHealth.Usable || !StitchState.PanelExpanded || !StitchState.HasStitchSeeds ||
-            !StitchState.SupportsLobby(lobby) || __1.Count == 0)
-        {
-            return;
-        }
+        if (!ModHealth.Usable || !StitchState.SupportsLobby(lobby) || __1.Count == 0 ||
+            !StitchState.PanelExpanded || !StitchState.HasStitchSeeds) return;
 
         ActModel first = __1[0];
-        if (lobby.Act1 is "overgrowth" or "underdocks" ||
-            (!first.IsDefault && !SaveManager.Instance.Progress.DiscoveredActs.Contains(first.Id)))
-        {
-            _fixedFirstActSeed = __0;
-        }
+        bool fixedFirst = lobby.Act1 is "overgrowth" or "underdocks" ||
+            (!first.IsDefault && !SaveManager.Instance.Progress.DiscoveredActs.Contains(first.Id));
+        if (StitchState.CaptureSelection(__0, lobby.GameMode, fixedFirst) is { } selection)
+            _confirmed = (__2, selection);
     }
 
     private static void AfterSingleplayerSetup()
     {
+        var confirmed = _confirmed;
+        _confirmed = null;
         RunState? run = RunManager.Instance.DebugOnlyGetState();
-        if (run == null)
-        {
-            return;
-        }
+        if (run == null) return;
 
-        bool fixedFirstAct = _fixedFirstActSeed == run.Rng.StringSeed;
-        _fixedFirstActSeed = null;
-        if (StitchState.BeginRunWithSelection(run, fixedFirstAct))
-        {
-            // The live acts were generated by vanilla from this run's own seed,
-            // so replaying it must reproduce them. That proves the replay is
-            // valid before any act uses it.
-            ActRoomReplay.VerifyAgainstLiveRun(run);
-
-            // BeginRun wrote the record before this check ran; write it again so a
-            // failed self-check travels with the save into Continue.
-            StitchState.RefreshActiveRecord();
-        }
+        StitchState.BeginConfirmedRun(run, confirmed is { } start &&
+            ReferenceEquals(start.Modifiers, run.Modifiers) ? start.Selection : null);
     }
 
     private static void AfterMultiplayerSetup()
     {
+        _confirmed = null;
         StitchState.OnMultiplayerRunStarted();
     }
 }

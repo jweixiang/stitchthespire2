@@ -3,435 +3,33 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Text.RegularExpressions;
-using System.Threading.Tasks;
+using Microsoft.Win32.SafeHandles;
 
 namespace StitchtheSpire2.Core;
 
-/// <summary>Atomic, ordered writes for the mod's JSON files.</summary>
+// All operations finish on the caller's thread. A pending edit is read on
+// the next access to this file, never committed by a timer or another profile.
 internal static class SeedFileStore
 {
-    // Capture the path and serialized value on the game thread. A delayed
-    // operation must never consult the current profile or mutable run state.
     private sealed record Pending(
         [property: JsonRequired] long LastWrite, [property: JsonRequired] long Length,
         [property: JsonRequired] string? Original, [property: JsonRequired] string? Content,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] long Previous = 0);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] long Previous = 0,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] long OriginalChange = 0);
 
-    private readonly record struct StageStamp(long Slot, long LastWrite, long Length);
-
-    // Once the target has been committed, only sidecar cleanup may retry.
-    private sealed class Work(Pending? update)
-    {
-        internal Pending? Update = update;
-        internal bool RetryStage;
-        internal bool LockedAtWrite;
-        internal bool OrphanCleanup;
-        internal StageStamp? CleanupHead;
-    }
-
-    private static readonly object Gate = new();
-    private static readonly Dictionary<string, Work> Waiting = new(
-        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-    private static readonly List<(string Path, string Text)> LastRecords = new();
-
-    internal static bool IsBusy(string path, Exception error)
-    {
-        // On Windows, replacing an open file can report ERROR_ACCESS_DENIED
-        // as well as ERROR_SHARING_VIOLATION or ERROR_LOCK_VIOLATION.
-        if (error is not (IOException or UnauthorizedAccessException) ||
-            (error.HResult & 0xffff) is not (5 or 32 or 33) || !File.Exists(path))
-        {
-            return false;
-        }
-        return (File.GetAttributes(path) & FileAttributes.ReadOnly) == 0;
-    }
-
-    private static string ReadDisk(string path)
-    {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        using var reader = new StreamReader(stream);
-        return reader.ReadToEnd();
-    }
-
-    private static bool IsActiveRecord(string path) =>
+    private static bool IsActive(string path) =>
         Path.GetFileName(path).StartsWith("active_run", StringComparison.OrdinalIgnoreCase);
 
-    // An exclusive reader can hide the original even from the process
-    // that just wrote it. Keep the last committed records for that case.
-    private static void RememberRecord(string path, string? text)
+    private static bool IsSettings(string path) =>
+        Path.GetFileName(path).Equals("settings.json", StringComparison.OrdinalIgnoreCase);
+
+    private static bool FileError(Exception e) => e is IOException or UnauthorizedAccessException;
+
+    private static void WriteAtomic(string path, string text)
     {
-        if (!IsActiveRecord(path)) return;
-        LastRecords.RemoveAll(item => Waiting.Comparer.Equals(item.Path, path));
-        if (text == null) return;
-        LastRecords.Add((path, text));
-        if (LastRecords.Count > 8) LastRecords.RemoveAt(0);
-    }
-
-    private static string? KnownOriginal(string path, FileInfo target)
-    {
-        if (!IsActiveRecord(path)) return null;
-        bool Matches(Pending? update) => update?.Original != null &&
-            update.LastWrite == target.LastWriteTimeUtc.Ticks && update.Length == target.Length;
-        if (Waiting.TryGetValue(path, out var work) && Matches(work.Update)) return work.Update!.Original;
-        var cached = LastRecords.Find(item => Waiting.Comparer.Equals(item.Path, path)).Text;
-        if (cached != null) return cached;
-
-        // Earlier builds could lose the original on a later exclusive lock.
-        // A lower slot for the same target can still supply the comparison.
-        foreach (long slot in Stages(path).Keys.Reverse())
-        {
-            try
-            {
-                var earlier = ReadStage(path, slot);
-                if (Matches(earlier)) return earlier!.Original;
-            }
-            catch (Exception e) when (IsBusy(path, e)) { }
-        }
-        return null;
-    }
-
-    private static bool Unchanged(string path, Pending pending, bool localRead = false)
-    {
-        var target = new FileInfo(path);
-        if (!target.Exists || target.LastWriteTimeUtc.Ticks != pending.LastWrite || target.Length != pending.Length)
-        {
-            return false;
-        }
-        if (pending.Original == null && !IsActiveRecord(path)) return true;
-
-        // A live run can see its own queued changes while the reader is
-        // still open. Disk recovery and every commit must check the target.
-        string text;
-        try { text = ReadDisk(path); }
-        catch (Exception e) when (localRead && IsBusy(path, e)) { return true; }
-        string? original = pending.Original ?? KnownOriginal(path, target);
-        return original != null ? text == original : StitchState.CanReplaceActiveRun(text);
-    }
-
-    // The first two names are also used by earlier builds. Discover later
-    // slots by name alone: even reading a locked, superseded file may fail.
-    // Ignore scratch files and unrelated names sharing the same prefix.
-    private static SortedDictionary<long, string> Stages(string path)
-    {
-        var stages = new SortedDictionary<long, string>();
-        string first = path + ".pending";
-        if (File.Exists(first)) stages.Add(1, first);
-        if (File.Exists(first + ".next")) stages.Add(2, first + ".next");
-
-        string directory = Path.GetDirectoryName(path)!;
-        if (!Directory.Exists(directory)) return stages;
-        string prefix = Path.GetFileName(first) + ".";
-        foreach (string file in Directory.EnumerateFiles(directory, prefix + "*"))
-        {
-            string name = Path.GetFileName(file);
-            if (name.Length >= prefix.Length + 16 &&
-                long.TryParse(name.AsSpan(prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture,
-                    out long slot) && slot >= 3 && name.EndsWith(SlotSuffix(slot), StringComparison.Ordinal))
-            {
-                stages.Add(slot, file);
-            }
-        }
-        return stages;
-    }
-
-    private static string SlotSuffix(long slot) => slot switch
-    {
-        1 => "",
-        2 => ".next",
-        _ => "." + slot.ToString("D16", CultureInfo.InvariantCulture)
-    };
-
-    // Only numbered active records have a delete-on-abandon lifecycle.
-    // Stages checks the suffix, including the exact width of numbered slots.
-    private static readonly Regex ActiveStageName = new(
-        @"\A(active_run([1-9][0-9]*)(?:\.backup)?\.json)\.pending(?:\.|\z)");
-
-    internal static void CleanOrphanedStages(string directory)
-    {
-        if (!Directory.Exists(directory)) return;
-        lock (Gate)
-        {
-            var targets = new HashSet<string>(Waiting.Comparer);
-            foreach (string file in Directory.EnumerateFiles(directory, "active_run*.json.pending*"))
-            {
-                var match = ActiveStageName.Match(Path.GetFileName(file));
-                if (match.Success && int.TryParse(match.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out _))
-                {
-                    targets.Add(Path.Combine(directory, match.Groups[1].Value));
-                }
-            }
-            foreach (string target in targets)
-            {
-                if (Waiting.ContainsKey(target)) continue;
-                try { CleanIfMissing(target); }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-                {
-                    ModLog.Warn($"[StitchtheSpire2] could not clean pending files for {Path.GetFileName(target)}: {e.Message}");
-                }
-            }
-        }
-    }
-
-    // File.Exists also returns false for access errors. Only a confirmed
-    // missing target makes its pending updates impossible to apply.
-    private static bool Missing(string path)
-    {
-        try { File.GetAttributes(path); return false; }
-        catch (FileNotFoundException) { return true; }
-    }
-
-    private static bool CleanIfMissing(string path)
-    {
-        if (!Missing(path)) return false;
-        RemoveStaged(path, orphanOnly: true);
-        return true;
-    }
-
-    private static Pending? ReadStage(string path, long slot)
-    {
-        string sidecar = path + ".pending" + SlotSuffix(slot);
-        try { return JsonSerializer.Deserialize<Pending>(ReadDisk(sidecar)); }
-        catch (JsonException) { return null; }
-    }
-
-    // If a stage cannot be read, a later delta can still refer to its slot.
-    private static Pending? FindPending(string path, out long slot)
-    {
-        slot = 0;
-        if (Waiting.TryGetValue(path, out var work))
-        {
-            if (work.Update is { } update)
-            {
-                bool localRead = work.LockedAtWrite || !IsActiveRecord(path);
-                return Unchanged(path, update, localRead) ? update : null;
-            }
-            // A different process can start a run or stage a newer update
-            // before the next cleanup retry.
-            if ((!work.OrphanCleanup || Missing(path)) && work.CleanupHead == NewestStage(Stages(path)))
-                return null;
-            Waiting.Remove(path);
-        }
-        slot = Stages(path).Keys.LastOrDefault();
-        if (slot == 0) return null;
-        if (IsActiveRecord(path) && CleanIfMissing(path)) return null;
-        var pending = ReadStage(path, slot);
-        return pending != null && Unchanged(path, pending) ? pending : null;
-    }
-
-    // A blocked merge leaves its new entries in a higher slot. Follow only
-    // explicit links, since ordinary stages already include all prior edits.
-    private static string? Resolve(string path, string? content, Func<string, string, string>? merge, long previous)
-    {
-        if (merge == null || content == null) return content;
-        while (previous > 0)
-        {
-            var earlier = ReadStage(path, previous);
-            if (earlier?.Content == null || !Unchanged(path, earlier)) break;
-            if (earlier.Previous >= previous) throw new JsonException("invalid pending update order");
-            content = merge(earlier.Content, content);
-            previous = earlier.Previous;
-        }
-        return File.Exists(path) ? merge(ReadDisk(path), content) : content;
-    }
-
-    // The caller of Read validates an active record against the game save
-    // and writes it back only on success. Settings and history can finish
-    // interrupted writes as soon as their contents have been validated.
-    internal static string Read(string path, Func<string, string, string>? merge = null) =>
-        ReadCore(path, static json => json, merge, retry: merge != null);
-
-    internal static T ReadAndRetry<T>(string path, Func<string, T> parse, Func<string, string, string>? merge = null) =>
-        ReadCore(path, parse, merge, retry: true);
-
-    private static T ReadCore<T>(string path, Func<string, T> parse, Func<string, string, string>? merge, bool retry)
-    {
-        lock (Gate)
-        {
-            // Continue can run before the first retry. The caller still
-            // validates the record's version, run identity and contents.
-            if (FindPending(path, out _) is { } pending)
-            {
-                string? content = Resolve(path, pending.Content, merge, pending.Previous);
-                if (content == null)
-                {
-                    if (!Waiting.ContainsKey(path)) Queue(path, pending, null);
-                    throw new FileNotFoundException("Pending deletion", path);
-                }
-                T result = parse(content);
-                if (retry && !Waiting.ContainsKey(path))
-                {
-                    Queue(path, pending, merge);
-                }
-                return result;
-            }
-            return parse(ReadDisk(path));
-        }
-    }
-
-    // A null payload is an ordered deletion. Abandon and victory supersede
-    // a queued transition, even if the reader still holds the old file.
-    internal static void Write(string path, string? content, Func<string, string, string>? merge = null)
-    {
-        lock (Gate)
-        {
-            long previous = 0;
-            try
-            {
-                if (merge != null && content != null)
-                {
-                    var earlier = FindPending(path, out previous);
-                    if (earlier?.Content != null) content = merge(earlier.Content, content);
-                    previous = earlier?.Previous ?? 0;
-                }
-                Commit(path, Resolve(path, content, merge, previous));
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException && File.Exists(path))
-            {
-                bool busy = IsBusy(path, e);
-                // A failed deletion must still cancel any pending transition.
-                if (!busy && content != null) throw;
-                var file = new FileInfo(path);
-                bool locked = false;
-                string? original;
-                try { original = ReadDisk(path); }
-                catch (Exception readError) when (IsBusy(path, readError))
-                {
-                    locked = true;
-                    original = KnownOriginal(path, file);
-                }
-                var pending = new Pending(file.LastWriteTimeUtc.Ticks, file.Length, original, content, previous);
-                // Keep the retry even when the directory cannot accept a new file.
-                var work = Queue(path, pending, merge);
-                work.LockedAtWrite = locked;
-                work.RetryStage = true;
-                Stage(path, pending);
-                work.RetryStage = false;
-                if (!busy) throw;
-                return;
-            }
-            Waiting.Remove(path);
-            RemoveStaged(path, orphanOnly: content == null);
-        }
-    }
-
-    private static void Stage(string path, Pending pending)
-    {
-        string json = JsonSerializer.Serialize(pending);
-        // Reuse the newest slot until it too is locked. Never move back
-        // to a lower slot just because its reader has closed.
-        long newest = Stages(path).Keys.LastOrDefault();
-        // The earlier lock might have closed since Write. Do not overwrite
-        // the very slot this delta needs to finish its merge.
-        if (pending.Previous == long.MaxValue) throw new IOException("no free pending slot");
-        for (long slot = Math.Max(pending.Previous + 1, newest); ; slot++)
-        {
-            string sidecar = path + ".pending" + SlotSuffix(slot);
-            try
-            {
-                Commit(sidecar, json, durable: true);
-                return;
-            }
-            catch (Exception e) when (slot < long.MaxValue && IsBusy(sidecar, e)) { }
-        }
-    }
-
-    private static StageStamp? NewestStage(SortedDictionary<long, string> stages)
-    {
-        if (stages.Count == 0) return null;
-        var newest = stages.Last();
-        var file = new FileInfo(newest.Value);
-        try { return new StageStamp(newest.Key, file.LastWriteTimeUtc.Ticks, file.Length); }
-        catch (FileNotFoundException) { return null; }
-    }
-
-    private static bool RemoveStaged(string path, bool orphanOnly, Work? work = null)
-    {
-        var stages = Stages(path);
-        if (NewestStage(stages) is not { } head || (orphanOnly && !Missing(path))) return true;
-        // Writers replace the highest slot or advance to a new one. A
-        // delayed cleanup owns only the generation it first tried to remove.
-        if (work?.CleanupHead is { } expected && head != expected) return true;
-
-        // Stop at the first held file. A restart midway through cleanup
-        // must never see an older change as the latest one.
-        foreach (string sidecar in stages.Values)
-        {
-            try { File.Delete(sidecar); }
-            catch (Exception e) when (IsBusy(sidecar, e))
-            {
-                var cleanup = work ?? Queue(path, null, null);
-                cleanup.OrphanCleanup = orphanOnly;
-                cleanup.CleanupHead = head;
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static Work Queue(string path, Pending? pending, Func<string, string, string>? merge)
-    {
-        var work = new Work(pending);
-        Waiting[path] = work;
-        _ = RetryAsync(path, work, merge);
-        return work;
-    }
-
-    private static async Task RetryAsync(string path, Work work, Func<string, string, string>? merge)
-    {
-        for (int delay = 20; ; delay = Math.Min(delay * 2, 5000))
-        {
-            await Task.Delay(delay).ConfigureAwait(false);
-            lock (Gate)
-            {
-                if (!Waiting.TryGetValue(path, out var latest) || !ReferenceEquals(latest, work))
-                {
-                    return;
-                }
-                try
-                {
-                    if (work.Update is { } pending && Unchanged(path, pending))
-                    {
-                        Commit(path, Resolve(path, pending.Content, merge, pending.Previous));
-                        work.OrphanCleanup = pending.Content == null;
-                    }
-                    work.Update = null;
-                    if (!RemoveStaged(path, work.OrphanCleanup, work)) continue;
-                }
-                catch (Exception e) when (work.Update != null && IsBusy(path, e))
-                {
-                    if (work.RetryStage)
-                    {
-                        try
-                        {
-                            Stage(path, work.Update);
-                            work.RetryStage = false;
-                        }
-                        catch (Exception stageError) when (stageError is IOException or UnauthorizedAccessException) { }
-                    }
-                    continue;
-                }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
-                {
-                    // Preserve the staged data on a permanent error or an
-                    // unsupported history. A later read can retry recovery.
-                }
-                Waiting.Remove(path);
-                return;
-            }
-        }
-    }
-
-    private static void Commit(string path, string? content, bool durable = false)
-    {
-        if (content == null)
-        {
-            File.Delete(path);
-            RememberRecord(path, null);
-            return;
-        }
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
@@ -439,29 +37,261 @@ internal static class SeedFileStore
             using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 using var writer = new StreamWriter(stream);
-                writer.Write(content);
+                writer.Write(text);
                 writer.Flush();
-                if (durable) stream.Flush(flushToDisk: true);
+                stream.Flush(flushToDisk: true);
             }
             File.Move(temp, path, overwrite: true);
-            if (!durable) RememberRecord(path, content);
         }
-        catch
+        finally
         {
-            CleanUp(temp);
-            throw;
+            try { File.Delete(temp); }
+            catch (Exception e) when (FileError(e)) { }
         }
     }
 
-    private static void CleanUp(string path)
+    // Old versions could create numbered files. Read the newest one and
+    // follow Previous only for settings/history deltas. Never add more slots.
+    private static SortedDictionary<long, string> Slots(string path)
+    {
+        var slots = new SortedDictionary<long, string>();
+        string directory = Path.GetDirectoryName(path)!;
+        if (!Directory.Exists(directory)) return slots;
+        string prefix = Path.GetFileName(path) + ".pending";
+        foreach (string file in Directory.EnumerateFiles(directory, prefix + "*"))
+        {
+            string suffix = Path.GetFileName(file)[prefix.Length..];
+            if (suffix == "") slots[1] = file;
+            else if (suffix == ".next") slots[2] = file;
+            else if (suffix.Length >= 17 && suffix[0] == '.' &&
+                long.TryParse(suffix.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out long n) &&
+                n >= 3 && suffix == "." + n.ToString("D16", CultureInfo.InvariantCulture)) slots[n] = file;
+        }
+        return slots;
+    }
+
+    // Older Windows builds sometimes saved only the file change number
+    // for a locked active record. New active writes require the original text.
+    [DllImport("kernel32.dll")]
+    private static extern bool DeviceIoControl(SafeFileHandle handle, uint control, nint input, uint inputSize,
+        [Out] byte[] output, int size, out uint bytes, nint overlapped);
+
+    private static bool MatchesLegacyChange(string path, long expected)
+    {
+        if (!OperatingSystem.IsWindows() || expected >= 0) return false;
+        using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        var data = new byte[1024];
+        if (!DeviceIoControl(handle, 0x000900EB, 0, 0, data, data.Length, out uint bytes, 0) ||
+            bytes < 60 || BitConverter.ToUInt32(data) > bytes) return false;
+        int offset = BitConverter.ToUInt16(data, 4) switch { 2 => 24, 3 when bytes >= 76 => 40, _ => 0 };
+        return offset != 0 && BitConverter.ToInt64(data, offset) == -expected;
+    }
+
+    private static Pending? ReadEnvelope(string path, string slot, long number)
     {
         try
         {
-            if (File.Exists(path)) File.Delete(path);
+            using var doc = JsonDocument.Parse(File.ReadAllText(slot));
+            StitchState.CheckUniqueFields(doc.RootElement);
+            // Deletion belongs to a live win or abandonment. Ignore old requests on read.
+            if (doc.RootElement.TryGetProperty("Delete", out _) || doc.RootElement.TryGetProperty("Discard", out _))
+                return null;
+            var edit = doc.RootElement.Deserialize<Pending>();
+            var file = new FileInfo(path);
+            if (edit?.Content == null || edit.Previous < 0 || edit.Previous >= number ||
+                edit.LastWrite != file.LastWriteTimeUtc.Ticks || edit.Length != file.Length) return null;
+            return edit;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        catch (Exception e) when (e is JsonException or InvalidOperationException) { return null; }
+    }
+
+    // An exclusive lock could hide the original from v1.1.0. This payload
+    // may corroborate an independent backup, never authorize a replacement.
+    internal static string? UnverifiedOpening(string path)
+    {
+        try
         {
-            // A scratch file is never read.
+            var (number, slot) = Slots(path).LastOrDefault();
+            return slot != null && ReadEnvelope(path, slot, number) is
+                { Previous: 0, Original: null, OriginalChange: 0 } edit ? edit.Content : null;
+        }
+        catch (Exception e) when (FileError(e)) { return null; }
+    }
+
+    private static Pending? ReadStage(string path, string slot, long number, string original)
+    {
+        try
+        {
+            var edit = ReadEnvelope(path, slot, number);
+            if (edit?.Content == null) return null;
+
+            // File length and timestamp alone cannot identify a restored file.
+            bool active = IsActive(path);
+            if (edit.Original != null && edit.Original != original) return null;
+            if (edit.Original == null && (!active || !MatchesLegacyChange(path, edit.OriginalChange))) return null;
+            bool valid = active ? edit.Previous == 0 &&
+                StitchState.ValidActiveEdit(edit.Content, edit.Original == null ? original : null) :
+                IsSettings(path) ? StitchState.ValidSettingsEdit(edit.Content) : StitchState.ValidHistoryEdit(edit.Content);
+            return valid ? edit : null;
+        }
+        catch (Exception e) when (e is JsonException or InvalidOperationException) { return null; }
+    }
+
+    private static string Merge(string path, string? original, string edit, bool final = false) =>
+        IsSettings(path) ? StitchState.ResolveSettings(original, edit, includeDefaults: final)
+            : original == null ? edit : StitchState.MergeHistory(original, edit);
+
+    private sealed record Copy(string Path, string? Disk, SortedDictionary<long, string> Stages,
+        string? Update)
+    {
+        internal string? Current => Update ?? Disk;
+
+        internal void Commit(string? text)
+        {
+            if (text == null) File.Delete(Path);
+            else if (text != Disk || Update != null) WriteAtomic(Path, text);
+
+            // Leave the newest marker in place if an older one is still held.
+            foreach (var slot in Stages.Values)
+            {
+                try { File.Delete(slot); }
+                catch (Exception e) when (FileError(e)) { break; }
+            }
+        }
+
+        internal void Stage(string text)
+        {
+            var file = new FileInfo(Path);
+            var edit = new Pending(file.LastWriteTimeUtc.Ticks, file.Length, Disk, text);
+            string slot = Stages.Count == 0 ? Path + ".pending" : Stages.Last().Value;
+            WriteAtomic(slot, JsonSerializer.Serialize(edit));
+        }
+    }
+
+    private static Copy Open(string path)
+    {
+        string original;
+        try { original = File.ReadAllText(path); }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return new(path, null, Slots(path), null);
+        }
+
+        var slots = Slots(path);
+        string? update = null;
+        long number = slots.LastOrDefault().Key;
+        while (slots.TryGetValue(number, out var slot) && ReadStage(path, slot, number, original) is { } edit)
+        {
+            update = update == null ? edit.Content : Merge(path, edit.Content, update);
+            number = edit.Previous;
+        }
+        return new(path, original, slots, update);
+    }
+
+    internal static string Read(string path) => ReadCurrent(path, out _);
+
+    internal static string ReadCurrent(string path, out bool deferred)
+    {
+        deferred = false;
+        var copy = Open(path);
+        if (copy.Current is not { } text) throw new FileNotFoundException("No seed record", path);
+        // A staged active record must pass Continue's checks before publication.
+        if (IsActive(path) || copy.Update == null) return text;
+        string merged = Merge(path, copy.Disk, text, final: true);
+        try { copy.Commit(merged); }
+        catch (Exception e) when (FileError(e)) { deferred = true; }
+        return merged;
+    }
+
+    internal static bool WriteEdit(string path, string content)
+    {
+        var copy = Open(path);
+        if (copy.Update is { } earlier) content = Merge(path, earlier, content);
+        string merged = Merge(path, copy.Disk, content, final: true);
+        try { copy.Commit(merged); return true; }
+        catch (Exception e) when (FileError(e) && copy.Disk != null)
+        {
+            copy.Stage(content);
+            return false;
+        }
+    }
+
+    internal sealed class ActivePair(string primary, string? backup)
+    {
+        private readonly string[] _paths = backup == null ? [primary] : [primary, backup];
+        private readonly Dictionary<string, string?> _expected = new();
+
+        internal bool IsProfile(string path) => primary == path;
+        internal void Observe(string path, string? text) => _expected[path] = text;
+
+        internal sealed record MenuBaseline(string? Primary, string? Backup, bool AllKnown);
+
+        internal MenuBaseline CaptureMenu()
+        {
+            bool known = true;
+            string? Inspect(string path)
+            {
+                try { return Open(path).Current; }
+                catch (Exception e) when (FileError(e)) { known = false; return null; }
+            }
+            return new(Inspect(primary), backup == null ? null : Inspect(backup), known);
+        }
+
+        // Check the whole pair before replacing either file. Only a new
+        // game may intentionally supersede records from a previous run.
+        internal bool Save(string text, bool newRun)
+        {
+            var copies = new List<Copy>();
+            foreach (string path in _paths)
+            {
+                Copy copy;
+                try { copy = Open(path); }
+                catch (Exception e) when (FileError(e)) { continue; }
+                if (!newRun && copy.Current != _expected.GetValueOrDefault(path))
+                {
+                    // A missing or unowned copy cannot veto the other one's progress.
+                    // A changed file we previously owned still blocks the pair.
+                    if (copy.Disk == null || !_expected.ContainsKey(path)) continue;
+                    return false;
+                }
+                copies.Add(copy);
+            }
+
+            var blocked = new List<Copy>();
+            foreach (var copy in copies)
+            {
+                try
+                {
+                    copy.Commit(text);
+                    Observe(copy.Path, text);
+                }
+                catch (Exception e) when (FileError(e)) { blocked.Add(copy); }
+            }
+
+            // One current copy is enough for Continue to repair its sibling.
+            // A new run must also supersede the previous run's identity.
+            foreach (var copy in blocked)
+            {
+                if (copy.Disk == null || !newRun && copy.Update == null && blocked.Count < copies.Count) continue;
+                try { copy.Stage(text); Observe(copy.Path, text); }
+                catch (Exception e) when (FileError(e))
+                {
+                    ModLog.Warn($"[StitchtheSpire2] could not stage {copy.Path}: {e.Message}");
+                }
+            }
+            return blocked.Count == 0 && copies.Count == _paths.Length;
+        }
+
+        internal bool Remove(MenuBaseline? selected)
+        {
+            var copies = _paths.Select(Open).ToArray();
+            if (selected != null && selected != new MenuBaseline(copies[0].Current,
+                copies.ElementAtOrDefault(1)?.Current, AllKnown: true)) return false;
+            if (_expected.Count != 0 || selected == null)
+                foreach (var copy in copies)
+                    if (!_expected.TryGetValue(copy.Path, out var expected) || expected != copy.Current) return false;
+            foreach (var copy in copies) copy.Commit(null);
+            return true;
         }
     }
 }

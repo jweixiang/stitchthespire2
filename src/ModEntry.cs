@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Modding;
+using MegaCrit.Sts2.Core.Rooms;
 using StitchtheSpire2.Core;
 using StitchtheSpire2.Hooks;
 
@@ -37,51 +39,19 @@ public static class ModEntry
         }
     }
 
-    /// <summary>
-    /// Installs every hook component once. Public so the offline verifier calls
-    /// the same path the game does instead of re-binding patches by hand.
-    /// </summary>
     public static void InstallHooks(Harmony harmony)
     {
-        foreach (ModHook hook in HookCatalog.All)
-        {
-            hook.Install(harmony);
-        }
+        foreach (var binding in HookCatalog.All) binding.Install(harmony);
     }
 
-    /// <summary>
-    /// Every hook the mod relies on, with whether a missing one is fatal. The
-    /// catalog is the single source of truth: adding a hook component also adds
-    /// its requirement, so this cannot drift from what is installed.
-    /// </summary>
     internal static IReadOnlyList<PatchRequirement> BuildRequirements() =>
-        HookCatalog.Requirements();
+        HookCatalog.All.Select(binding => binding.Requirement).ToArray();
 
-    /// <summary>
-    /// Private/backing fields the mod reflects on at runtime. Missing the root
-    /// seed backing field would leave events and monster AI on SEED1 while maps
-    /// and rooms follow SEEDN, so it is treated as fatal just like a missing
-    /// critical hook.
-    /// </summary>
-    internal static IReadOnlyList<FieldRequirement> BuildFieldRequirements()
-    {
-        return new[]
-        {
-            new FieldRequirement(
-                "RunRngSet.<Seed>k__BackingField",
-                StitchState.ResolveRootSeedField(),
-                typeof(ulong),
-                true),
-            new FieldRequirement(
-                "ActModel._sharedAncientSubset",
-                ActRoomReplay.SharedAncientSubsetField,
-                typeof(List<AncientEventModel>),
-                true),
-            new FieldRequirement(
-                "RunManager._startTime",
-                StitchState.ResolveStartTimeField(),
-                typeof(long),
-                false),
-        };
-    }
+    internal static IReadOnlyList<FieldRequirement> BuildFieldRequirements() =>
+    [
+        new("RunRngSet.<Seed>k__BackingField", StitchState.RootSeedField, typeof(ulong), true),
+        new("ActModel._rooms", ActRoomReplay.RoomsField, typeof(RoomSet), true),
+        new("ActModel._sharedAncientSubset", ActRoomReplay.SharedAncientSubsetField, typeof(List<AncientEventModel>), true),
+        new("RunManager._startTime", StitchState.StartTimeField, typeof(long), false)
+    ];
 }

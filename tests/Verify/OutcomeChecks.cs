@@ -36,15 +36,27 @@ partial class Program
         MapPointHistory = new()
     };
 
+    static void RemoveVisitFields(JsonObject record)
+    {
+        record.Remove("visit");
+        record.Remove("before_backtrack");
+        record.Remove("earlier_visits");
+        record.Remove("superseded_progress");
+        record.Remove("older_progress");
+    }
+
     static void CheckUpgradeFrom105(string primary, string backup, SerializableRun saved, Func<SerializableRun, RunState> load)
     {
         // 1.0.5 had no policy, Ancient option or suspended opening streams.
         var previous = JsonNode.Parse(File.ReadAllText(primary)).AsObject();
         previous["mod_version"] = "1.0.5";
+        previous.Remove("run_id");
         previous.Remove("stream_policy");
         previous.Remove("avoid_repeat_ancients");
         previous.Remove("run_seed_snapshot");
         previous.Remove("progress_checksum");
+        previous.Remove("plan_checksum");
+        RemoveVisitFields(previous);
         var expected = previous.DeepClone();
         expected["mod_version"] = ExpectedModVersion;
         expected["stream_policy"] = "Reset";
@@ -56,10 +68,12 @@ partial class Program
             var loaded = load(saved);
             var upgraded = JsonNode.Parse(File.ReadAllText(primary)).AsObject();
             bool hasChecksum = upgraded["progress_checksum"]?.GetValue<string>().Length == 64;
+            bool hasPlanChecksum = upgraded["plan_checksum"]?.GetValue<string>().Length == 64;
             upgraded.Remove("progress_checksum");
+            upgraded.Remove("plan_checksum");
             Check($"1.0.5 {saved.GameMode} {(fromBackup ? "backup" : "primary")} resumes and upgrades both copies",
                 loaded.Rng.Seed == new RunRngSet("19").Seed &&
-                hasChecksum && JsonNode.DeepEquals(upgraded, expected) &&
+                hasChecksum && hasPlanChecksum && JsonNode.DeepEquals(upgraded, expected) &&
                 File.Exists(backup) && File.ReadAllText(backup) == File.ReadAllText(primary));
         }
     }
@@ -82,6 +96,7 @@ partial class Program
         object State(string name, params object[] args) => Call(state, name, args);
         string Notice() => AccessTools.Property(state, "Notice").GetValue(null).ToString();
         string Text(RunState run) => (string)Call(display, "Readout", run, run.CurrentActIndex);
+        string RunHint(RunState run) => (string)Call(display, "ReadoutTooltip", run);
         string Tooltip(string seed, string[] inputs, int act) =>
             (string)Call(historySeeds, "SeedTooltip", seed, inputs, act);
         JsonElement History() => ReadJson(history).GetProperty("entries").GetProperty(time.ToString());
@@ -90,7 +105,7 @@ partial class Program
             State("ClearDraft");
             State("SetDraftSeed", 1, second);
             State("SetDraftSeed", 2, third);
-            State("BeginRun", run);
+            BeginTestRun(state, run);
         }
         void Enter(RunState run, int index)
         {
@@ -134,6 +149,7 @@ partial class Program
         Check("full switch shows only the map seed and keeps a per-profile backup",
             Text(run) == "19" && State("ResultFor", 1).ToString() == "Full" &&
             File.ReadAllText(primary) == File.ReadAllText(backup));
+        Check("trusted replay leaves the in-run tooltip clear", RunHint(run) == "");
         run.Rng.Shuffle.NextInt(10);
         run.Players[0].PlayerRng.Shops.NextInt(10);
         var saved = SaveSnapshot(run, time);
@@ -141,6 +157,9 @@ partial class Program
         var shops = run.Players[0].PlayerRng.Shops.NextInt();
         string valid = File.ReadAllText(primary);
         CheckUpgradeFrom105(primary, backup, saved, Load);
+        // Restore this run's actual backup. The upgrade fixture has a
+        // different plan checksum and no run ID.
+        File.WriteAllText(backup, valid);
         File.Delete(primary);
         var loaded = Load(saved);
         Check("missing primary recovers by seed and time, with a visible notice",
@@ -213,6 +232,10 @@ partial class Program
             Notice() == "Corrupt" && !(bool)State("IsStitchedRun", loaded) &&
             File.ReadAllText(primary) == futureAct.ToJsonString() && !File.Exists(backup));
         incomplete["mod_version"] = "1.0.4";
+        incomplete.AsObject().Remove("run_id");
+        RemoveVisitFields(incomplete.AsObject());
+        incomplete.AsObject().Remove("plan_checksum");
+        incomplete.AsObject().Remove("progress_checksum");
         incomplete.AsObject().Remove("stream_policy");
         incomplete.AsObject().Remove("avoid_repeat_ancients");
         incomplete.AsObject().Remove("run_seed_snapshot");
@@ -282,13 +305,20 @@ partial class Program
             Notice() == "Mismatch" && loaded.Rng.Seed == new RunRngSet("1").Seed);
         State("RecordHistorySeeds", saved);
         Check("a refused act seed cannot leak into history", !File.Exists(history));
-        State("OnSavedRunAbandoned");
-        Check("abandon clears backup and warning", !File.Exists(backup) && Notice() == "None");
+        AbandonFromMenu(mod, saved);
+        Check("menu abandon preserves both copies when the primary has a conflicting act seed",
+            Notice() == "WriteFailed" && File.ReadAllText(primary) == changed.ToJsonString() &&
+            File.ReadAllText(backup) == valid);
+        File.WriteAllText(primary, valid);
+        AbandonFromMenu(mod, saved);
+        Check("abandon clears backup and warning", !File.Exists(primary) && !File.Exists(backup) && Notice() == "None");
 
         run = GeneratedRun("1");
         Begin(run, "19", "");
-        Call(replay, "SetTrustedForTest", false, "test");
+        Call(replay, "Restore", false, "test");
         State("RefreshActiveRecord");
+        Check("a failed opening check is visible on the in-run seed tooltip in Act 1",
+            Text(run) == "1" && RunHint(run).Contains("只有地图") && RunHint(FakeRun("OTHER", true)) == "");
         var untrusted = JsonNode.Parse(File.ReadAllText(primary)).AsObject();
         untrusted.Remove("replay_trusted");
         File.WriteAllText(primary, untrusted.ToJsonString());
@@ -296,12 +326,19 @@ partial class Program
         Check("a lost replay verdict recovers the failed self-check before Act 2",
             Notice() == "RecoveredCorrupt" && !ReadJson(backup).GetProperty("replay_trusted").GetBoolean() &&
             File.ReadAllText(primary) == File.ReadAllText(backup));
+        Check("the in-run tooltip preserves both backup recovery and the map-only warning",
+            RunHint(run).Contains("已恢复") && RunHint(run).Contains("只有地图"));
         run = Load(SaveSnapshot(run, time));
         Check("Act 1 shows just the run seed when replay is unavailable", Text(run) == "1");
         Enter(run, 1);
         Check("map-only switch shows just the map seed", Text(run) == "19");
         saved = SaveSnapshot(run, time);
         loaded = Load(saved);
+        foreach (var (locale, message) in new[] { ("eng", "only the map"), ("zht", "只有地圖"), ("zhs", "只有地图") })
+        {
+            Call(lang, "SetLanguageOverrideForTest", locale);
+            Check($"the {locale} map-only tooltip survives Continue", RunHint(loaded).Contains(message));
+        }
         State("SetDraftSeed", 0, "DIFFERENT");
         State("RecordHistorySeeds", saved);
         var entry = History();
@@ -329,10 +366,18 @@ partial class Program
         string[] inputs = { "", "i9", "1" };
         Check("history tooltip shows the seed and original input without the outcome",
             Tooltip("19", inputs, 1) == "19\n输入　i9");
+        string[] spaced = [" ", "  i9　", "　"];
+        Check("Simplified Chinese labels a whitespace-only field as blank",
+            Tooltip("1", spaced, 0) == "1\n输入　留空" && Tooltip("19", spaced, 1) == "19\n输入　  i9　");
         Call(lang, "SetLanguageOverrideForTest", "zht");
+        Check("Traditional Chinese labels a full-width space as blank",
+            Tooltip("1", spaced, 2) == "1\n輸入　留空" && Tooltip("19", spaced, 1) == "19\n輸入　  i9　");
         Check("Traditional Chinese shows the seed and preserves blank inputs on hover",
             Text(loaded) == "19" && Tooltip("1", inputs, 0) == "1\n輸入　留空");
         Call(lang, "SetLanguageOverrideForTest", "eng");
+        Check("English distinguishes a blank input from an unknown spelling",
+            Tooltip("1", spaced, 0) == "1\nInput  Blank" && Tooltip("19", spaced, 1) == "19\nInput    i9　" &&
+            Tooltip("1", new string[] { null, "", "" }, 0) == "1");
         Check("English shows the seed and preserves the original spelling on hover",
             Text(loaded) == "19" && Tooltip("19", inputs, 1) == "19\nInput  i9");
         Check("older history without inputs shows only the seed on hover", Tooltip("19", null, 1) == "19");
@@ -358,19 +403,24 @@ partial class Program
             StringProp(entry, "act2") == "19" && StringProp(entry, "act3") == "01");
         var legacy = JsonNode.Parse(valid);
         legacy["mod_version"] = "1.0.3";
+        legacy.AsObject().Remove("run_id");
+        RemoveVisitFields(legacy.AsObject());
+        legacy.AsObject().Remove("plan_checksum");
+        legacy.AsObject().Remove("progress_checksum");
         legacy.AsObject().Remove("stream_policy");
         legacy.AsObject().Remove("avoid_repeat_ancients");
         legacy.AsObject().Remove("run_seed_snapshot");
         legacy.AsObject().Remove("game_mode");
         legacy.AsObject().Remove("inputs");
         legacy.AsObject().Remove("results");
+        File.Delete(backup); // The preceding literal-input test started a separate run.
         File.WriteAllText(primary, legacy.ToJsonString());
         loaded = Load(saved);
         Check("1.0.3 restores its root without inventing an old relic result or ACT1 input",
             loaded.Rng.Seed == new RunRngSet("19").Seed && Text(loaded) == "19" &&
             State("ResultFor", 1).ToString() == "LegacyStitched" &&
             ReadJson(primary).GetProperty("inputs")[0].ValueKind == JsonValueKind.Null);
-        State("OnSavedRunAbandoned");
+        State("OnRunEnded", false, true, loaded);
         Directory.CreateDirectory(primary);
         try
         {
@@ -382,7 +432,7 @@ partial class Program
         finally { Directory.Delete(primary); }
         State("RefreshActiveRecord");
         Check("a successful retry clears the warning", Notice() == "None" && File.Exists(backup));
-        State("OnSavedRunAbandoned");
+        State("OnRunEnded", false, true, run);
         State("ClearDraft");
         Call(lang, "SetLanguageOverrideForTest", (object)null);
         SetField(RunManager.Instance, "_startTime", 0L);

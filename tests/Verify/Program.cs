@@ -23,22 +23,26 @@ using MegaCrit.Sts2.Core.Nodes.Screens.RunHistoryScreen;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
+using MegaCrit.Sts2.Core.Saves.Managers;
 using MegaCrit.Sts2.Core.Saves.Runs;
+using MegaCrit.Sts2.Core.Saves.Test;
 using MegaCrit.Sts2.Core.Unlocks;
 
 partial class Program
 {
-    const string ExpectedModVersion = "1.1.0";
+    const BindingFlags AllStatic = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
+    const string ExpectedModVersion = "1.1.1";
 
     [ModuleInitializer]
     public static void Init()
     {
-        string dataDir = Environment.GetEnvironmentVariable("STS2_DIR")
-            ?? @"E:\Steam\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64";
+        string? dataDir = Environment.GetEnvironmentVariable("STS2_DIR");
+        if (string.IsNullOrEmpty(dataDir)) dataDir = @"E:\Steam\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64";
+        dataDir = Path.GetFullPath(dataDir);
         System.Runtime.Loader.AssemblyLoadContext.Default.Resolving += (ctx, name) =>
         {
-            string p = System.IO.Path.Combine(dataDir, name.Name + ".dll");
-            return System.IO.File.Exists(p) ? ctx.LoadFromAssemblyPath(p) : null;
+            string p = Path.Combine(dataDir, name.Name + ".dll");
+            return File.Exists(p) ? ctx.LoadFromAssemblyPath(p) : null;
         };
     }
 
@@ -57,6 +61,25 @@ partial class Program
 
     static RunState FakeRun(string seed, bool isCustom)
     {
+        if (!isCustom) return BareRun(seed, false);
+        // These runs participate in the opening room check. Keep the manager's
+        // actual state in place for tests that compare two runs or load a save.
+        var manager = RunManager.Instance;
+        var live = manager.DebugOnlyGetState();
+        var ascension = manager.AscensionManager;
+        try
+        {
+            return GeneratedRun(seed, ascension?.HasLevel(AscensionLevel.DoubleBoss) == true ? 10 : 0);
+        }
+        finally
+        {
+            SetField(manager, "<State>k__BackingField", live);
+            SetField(manager, "<AscensionManager>k__BackingField", ascension);
+        }
+    }
+
+    static RunState BareRun(string seed, bool isCustom)
+    {
         var rs = (RunState)RuntimeHelpers.GetUninitializedObject(typeof(RunState));
         SetField(rs, "<Rng>k__BackingField", new RunRngSet(seed));
         SetField(rs, "_currentActIndex", 2);
@@ -73,8 +96,52 @@ partial class Program
             IsCustomGame = isCustom,
             GameMode = mode,
             StartTime = startTime,
+            Players = [new()
+            {
+                Rng = new() { Seed = StringHelper.GetDeterministicHashCode(seed) },
+                RelicGrabBag = new()
+            }],
             SerializableRng = new SerializableRunRngSet { Seed = seed }
         };
+    }
+
+    static bool BeginTestRun(Type state, RunState run, bool fixedFirst = false)
+    {
+        var selection = AccessTools.Method(state, "CaptureSelection")
+            .Invoke(null, [run.Rng.StringSeed, run.GameMode, fixedFirst]);
+        return (bool)AccessTools.Method(state, "BeginConfirmedRun").Invoke(null, [run, selection]);
+    }
+
+    static void SetTestOptions(Type state, object policy, bool avoidRepeats)
+    {
+        AccessTools.Method(state, "SetPreferredPolicy").Invoke(null, [policy]);
+        AccessTools.Method(state, "SetUniqueAncients").Invoke(null, [avoidRepeats]);
+    }
+
+    // Only for resetting the shared fixture between suites. Deletion checks
+    // exercise the actual run-end or main-menu callbacks.
+    static void ClearTestRun(Assembly mod, string dir)
+    {
+        var root = new DirectoryInfo(dir);
+        if (root.Parent?.FullName != Path.TrimEndingDirectorySeparator(Path.GetTempPath()) ||
+            !root.Name.StartsWith("stitch-verify-", StringComparison.Ordinal))
+            throw new InvalidOperationException($"Unexpected fixture directory: {dir}");
+        AccessTools.Method(mod.GetType("StitchtheSpire2.Core.StitchState"), "OnProfileChanged").Invoke(null, [1]);
+        File.Delete(Path.Combine(dir, "active_run1.json"));
+        File.Delete(Path.Combine(dir, "active_run1.backup.json"));
+    }
+
+    private static void AbandonFromMenu(Assembly mod, SerializableRun save)
+    {
+        var hook = mod.GetType("StitchtheSpire2.Hooks.SavedRunHook", throwOnError: true);
+        MethodInfo Required(string name) => AccessTools.Method(hook, name) ??
+            throw new MissingMethodException(hook.FullName, name);
+        object[] args = [new ReadSaveResult<SerializableRun>(save), null];
+        Required("BeforeSavedRunAbandoned").Invoke(null, args);
+        if (!ReferenceEquals(args[1], save))
+            throw new InvalidOperationException(
+                $"SavedRunHook did not capture {save.GameMode} run {save.StartTime} with seed {save.SerializableRng?.Seed}");
+        Required("AfterSavedRunAbandoned").Invoke(null, [args[1], true]);
     }
 
     static int _failures;
@@ -83,6 +150,13 @@ partial class Program
     {
         Console.WriteLine($"{(ok ? "PASS" : "FAIL")}  {label}{(detail.Length > 0 ? ": " + detail : "")}");
         if (!ok) _failures++;
+    }
+
+    static string[] HistorySeeds(Type state, long time)
+    {
+        object[] args = [time, null];
+        if (!(bool)AccessTools.Method(state, "TryReadHistorySeedsEntry").Invoke(null, args)) return null;
+        return (string[])AccessTools.Method(args[1].GetType(), "Seeds").Invoke(args[1], null);
     }
 
     static JsonElement ReadJson(string path)
@@ -114,8 +188,7 @@ partial class Program
     {
         var replayType = mod.GetType("StitchtheSpire2.Core.ActRoomReplay");
         MethodInfo tryCompute = replayType?.GetMethod(
-            "TryCompute",
-            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            "TryCompute", AllStatic);
         Check("ActRoomReplay.TryCompute exists", tryCompute != null);
         if (tryCompute == null) return;
 
@@ -183,19 +256,14 @@ partial class Program
 
         // Installing into a live act must produce the same rooms a fresh
         // vanilla run of that seed generated (this covers SetRooms/subset).
-        var install = replayType?.GetMethod(
-            "TryInstall",
-            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic,
-            null,
-            new[] { typeof(RunState), typeof(int), typeof(string), typeof(string).MakeByRefType() },
-            null);
-        Check("ActRoomReplay.TryInstall exists", install != null);
+        var install = AccessTools.Method(replayType, "InstallComputed");
+        Check("ActRoomReplay.InstallComputed exists", install != null);
         if (install != null)
         {
             SetField(RunManager.Instance, "<State>k__BackingField", state);
             SetField(RunManager.Instance, "<AscensionManager>k__BackingField",
                 new AscensionManager(GameMode.Standard, 0));
-            object[] installArgs = { state, 1, s2, "" };
+            object[] installArgs = { state, 1, other, "" };
             bool installed = (bool)install.Invoke(null, installArgs);
 
             RunState reference = RunState.CreateForTest(seed: s2, isCustomGame: true);
@@ -233,10 +301,8 @@ partial class Program
         Check("ActRoomReplayResult and RelicBagStitch exist", resultType != null && stitchType != null);
         if (replayType == null || stitchType == null || resultType == null) return;
 
-        var tryCompute = replayType.GetMethod("TryCompute",
-            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-        var installBags = stitchType.GetMethod("TryInstall",
-            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic,
+        var tryCompute = replayType.GetMethod("TryCompute", AllStatic);
+        var installBags = stitchType.GetMethod("TryInstall", AllStatic,
             null,
             new[] { typeof(RunState), resultType, typeof(string).MakeByRefType() },
             null);
@@ -251,9 +317,7 @@ partial class Program
 
         RunState reference = FreshRunWithBags(s2);
         object act2 = tryCompute.Invoke(null, new object[] { state, 1, s2 });
-        var playerBags = act2?.GetType().GetProperty("PlayerBags")?.GetValue(act2);
-        RelicGrabBag replayed = (playerBags as System.Collections.IEnumerable)?
-            .Cast<RelicGrabBag>().FirstOrDefault();
+        var replayed = act2?.GetType().GetProperty("PlayerBag")?.GetValue(act2) as RelicGrabBag;
         Check("the replay captures the act's relic queue", replayed != null);
         if (replayed == null) return;
 
@@ -411,38 +475,16 @@ partial class Program
                 "StitchtheSpire2.csproj not found above " + AppContext.BaseDirectory);
     }
 
-    static string FindModAssembly()
+    static string FindModAssembly() =>
+        ResolveInput("STITCH_MOD_DLL", Path.Combine("bin", "Release", "net9.0", "StitchtheSpire2.dll"));
+
+    static string FindManifest() => ResolveInput("STITCH_MANIFEST", "StitchtheSpire2.json");
+
+    static string ResolveInput(string variable, string relative)
     {
-        string? env = Environment.GetEnvironmentVariable("STITCH_MOD_DLL");
-        if (!string.IsNullOrEmpty(env) && File.Exists(env))
-        {
-            return env;
-        }
-
-        string path = Path.Combine(FindRepoRoot(), "bin", "Release", "net9.0", "StitchtheSpire2.dll");
-        if (!File.Exists(path))
-        {
-            throw new FileNotFoundException("Build the mod first: dotnet build -c Release", path);
-        }
-
-        return path;
-    }
-
-    static string FindManifest()
-    {
-        string? env = Environment.GetEnvironmentVariable("STITCH_MANIFEST");
-        if (!string.IsNullOrEmpty(env) && File.Exists(env))
-        {
-            return env;
-        }
-
-        string path = Path.Combine(FindRepoRoot(), "StitchtheSpire2.json");
-        if (!File.Exists(path))
-        {
-            throw new FileNotFoundException("StitchtheSpire2.json not found in the repo root", path);
-        }
-
-        return path;
+        string? value = Environment.GetEnvironmentVariable(variable);
+        string path = string.IsNullOrEmpty(value) ? Path.Combine(FindRepoRoot(), relative) : Path.GetFullPath(value);
+        return File.Exists(path) ? path : throw new FileNotFoundException($"Missing input for {variable}: {path}", path);
     }
 
     // GetRandomList's multiplayer flag skips the engine's discovery lookup.
@@ -489,18 +531,22 @@ partial class Program
         object Call(Type type, string method, params object[] args) =>
             AccessTools.Method(type, method).Invoke(null, args);
         object State(string method, params object[] args) => Call(state, method, args);
-        void Enter(int index) => Call(hook, "BeforeSetAct", RunManager.Instance, index);
+        void Enter(int index)
+        {
+            Call(hook, "BeforeSetAct", RunManager.Instance, index);
+            SetField(RunManager.Instance.DebugOnlyGetState(), "_currentActIndex", index);
+        }
         void Begin(RunState run, string act3 = "", bool fixedFirst = false)
         {
             State("SetDraftSeed", 1, "19");
             State("SetDraftSeed", 2, act3);
-            State("BeginRunWithSelection", run, fixedFirst);
+            BeginTestRun(state, run, fixedFirst);
         }
         void Continue(RunState run)
         {
             SetField(run, "_currentActIndex", 1);
             State("OnProfileChanged", 1);
-            State("AdoptFromSave", FakeSaveRun(run.Rng.StringSeed, 0L));
+            State("AdoptFromSave", SaveSnapshot(run, 0L));
             State("ApplyRootSeedForCurrentRun");
         }
         string Sig(RunState run, int i) => RoomSig(run.Acts[i].GetRoomsDebug());
@@ -559,6 +605,8 @@ partial class Program
         Enter(2);
         Check("1 -> 19 -> 22 matches A10 rooms including both bosses",
             final.Acts[2].SecondBossEncounter != null && Sig(run, 2) == Sig(final, 2));
+        Check("Act 3 uses the selected root without changing the saved run seed",
+            run.Rng.Seed == final.Rng.Seed && run.Rng.StringSeed == "1");
 
         var forced = GeneratedRun("19", first: one.Acts[0].CanonicalInstance);
         run = GeneratedRun("1");
@@ -574,7 +622,7 @@ partial class Program
 
         run = GeneratedRun("1");
         Begin(run);
-        Call(replay, "SetTrustedForTest", false, "simulated mismatch");
+        Call(replay, "Restore", false, "simulated mismatch");
         State("RefreshActiveRecord");
         Enter(1);
         run.Rng.Shuffle.NextInt(10);
@@ -633,6 +681,8 @@ partial class Program
                 previous.Rng.Shuffle.ToSerializable() == openingShuffle);
             run = GeneratedRun("1");
             Begin(run, "19");
+            Check("a target-only replay fault leaves the opening self-check trusted",
+                (bool)AccessTools.Property(replay, "Trusted").GetValue(null));
             run.Rng.Shuffle.NextInt(10);
             Enter(1);
             Check("failed Act 2 computation leaves root, rooms and shuffle untouched",
@@ -665,23 +715,70 @@ partial class Program
             var other = RunState.CreateForTest(seed: "1", gameMode: mode, isCustomGame: true);
             SetField(RunManager.Instance, "<State>k__BackingField", other);
             var before = File.ReadAllText(record);
-            Check($"{mode} custom run ignores per-act inputs", !(bool)State("BeginRun", other));
+            Check($"{mode} custom run ignores per-act inputs", !BeginTestRun(state, other));
             State("AdoptFromSave", FakeSaveRun("1", 0L, mode: mode));
             Check($"{mode} rejects a matching Standard record",
                 !(bool)State("TryGetActSeedText", other, 1, null) && File.ReadAllText(record) == before);
         }
-        State("OnSavedRunAbandoned");
+        ClearTestRun(mod, Path.GetDirectoryName(record));
         State("ClearDraft");
         SetField(RunManager.Instance, "<State>k__BackingField", null);
     }
 
     static void Main()
     {
+        // A broken fixture must produce a failing command with its full
+        // exception on stderr, including when a reflection call throws.
+        try { RunChecks(); }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine(error);
+            Environment.ExitCode = 1;
+        }
+    }
+
+    static void RunChecks()
+    {
+        var saves = (SaveManager)RuntimeHelpers.GetUninitializedObject(typeof(SaveManager));
+        var gameFiles = new MockGodotFileIo("user://verify");
+        SetField(saves, "_runSaveManager", new RunSaveManager(1, gameFiles, null));
+        SaveManager.MockInstanceForTesting(saves);
+        try
+        {
+            var directory = Directory.CreateTempSubdirectory("stitch-verify-");
+            try { Verify(gameFiles, directory.FullName); }
+            finally { directory.Delete(recursive: true); }
+        }
+        finally { SaveManager.ClearInstanceForTesting(); }
+
+        Console.WriteLine(_failures == 0 ? "ALL CHECKS PASSED" : $"{_failures} CHECK(S) FAILED");
+        Environment.ExitCode = _failures == 0 ? 0 : 1;
+    }
+
+    static void Verify(MockGodotFileIo gameFiles, string dataDir)
+    {
         string s1 = "0Q5FV4ZWQVAB", s2 = "0Q5FV6R6FFRV", s3 = "0Q5FVD34R7D2";
         string modPath = FindModAssembly();
+        var manifestJson = ReadJson(FindManifest());
 
-        string dataDir = Path.Combine(Path.GetTempPath(), "stitch-verify-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(dataDir);
+        foreach (var (variable, resolve) in new (string, Func<string>)[]
+            {
+                ("STITCH_MOD_DLL", FindModAssembly), ("STITCH_MANIFEST", FindManifest)
+            })
+        {
+            string previous = Environment.GetEnvironmentVariable(variable);
+            string missing = Path.Combine(dataDir, "missing-" + variable);
+            bool rejected = false;
+            try
+            {
+                Environment.SetEnvironmentVariable(variable, missing);
+                _ = resolve();
+            }
+            catch (FileNotFoundException e) { rejected = e.FileName == missing && e.Message.Contains(variable); }
+            finally { Environment.SetEnvironmentVariable(variable, previous); }
+            Check($"a missing {variable} cannot select the repository copy", rejected);
+        }
+
         string draftPath = Path.Combine(dataDir, "run_seeds.json");
         string legacyActivePath = Path.Combine(dataDir, "active_run.json");
         string active1Path = Path.Combine(dataDir, "active_run1.json");
@@ -693,8 +790,7 @@ partial class Program
         // initializers touch the engine and crash. Route the mod's core logging
         // through its test switch before any core code is called.
         var modLogType = mod.GetType("StitchtheSpire2.Core.ModLog");
-        var modLogAvailable = modLogType.GetProperty("Available",
-            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        var modLogAvailable = modLogType.GetProperty("Available", AllStatic);
         modLogAvailable.SetValue(null, false);
 
         // ---- 0. Exact room replay reproduces the game's own generated rooms ----
@@ -704,115 +800,60 @@ partial class Program
             .ToArray();
         ModelDb.Init(modelTypes);
         var modStateProp = typeof(ModManager).GetProperty(
-            "State", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)!;
+            "State", AllStatic)!;
         modStateProp.SetValue(null, Enum.Parse(modStateProp.PropertyType, "Initialized"));
+
         ReplayChecks(mod, s1, s2);
         RelicQueueChecks(mod, s1, s2);
         var stitchType = mod.GetType("StitchtheSpire2.Core.StitchState");
 
-        var dataOverride = stitchType.GetProperty("DataDirectoryOverride",
-            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
-        var profileOverride = stitchType.GetProperty("ProfileIdOverride",
-            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
-        var onProfileInitialized = stitchType.GetMethod("OnProfileInitialized",
-            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
-        var loadPersisted = stitchType.GetMethod("LoadPersisted",
-            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
-        var setDraft = stitchType.GetMethod("SetDraftSeed",
-            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
-        var clearDraft = stitchType.GetMethod("ClearDraft",
-            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
-        var clearForExit = stitchType.GetMethod("ClearDraftForExit",
-            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
-        var tryText = stitchType.GetMethod("TryGetActSeedText",
-            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
-        var tryHash = stitchType.GetMethod("TryGetActSeed",
-            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
-        var beginRun = stitchType.GetMethod("BeginRun",
-            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
-        var adopt = stitchType.GetMethod("AdoptFromSave",
-            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        var dataOverride = stitchType.GetProperty("DataDirectoryOverride", AllStatic);
+        var profileOverride = stitchType.GetProperty("ProfileIdOverride", AllStatic);
+        var onProfileChanged = stitchType.GetMethod("OnProfileChanged", AllStatic);
+        var loadPersisted = stitchType.GetMethod("LoadPersisted", AllStatic);
+        var setDraft = AccessTools.Method(stitchType, "SetDraftSeed").CreateDelegate<Action<int, string?>>();
+        var clearDraft = AccessTools.Method(stitchType, "ClearDraft").CreateDelegate<Action>();
+        var tryText = stitchType.GetMethod("TryGetActSeedText", AllStatic);
+        var adopt = stitchType.GetMethod("AdoptFromSave", AllStatic);
         void AdoptStandard(string seed) => adopt.Invoke(null, new object[] { FakeSaveRun(seed, 0L) });
-        var onEnded = stitchType.GetMethod("OnRunEnded",
-            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
-        var onMultiplayerStarted = stitchType.GetMethod("OnMultiplayerRunStarted",
-            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
-        var onSavedAbandoned = stitchType.GetMethod("OnSavedRunAbandoned",
-            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
-        var recordHistorySeeds = stitchType.GetMethod("RecordHistorySeeds",
-            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
-        var tryHistorySeeds = stitchType.GetMethod("TryGetHistorySeeds",
-            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
-        var draftField = stitchType.GetField("DraftSeeds",
-            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
-        var activeField = stitchType.GetField("ActiveSeeds",
-            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
-        var setExpanded = stitchType.GetMethod("SetPanelExpanded",
-            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
-        var panelExpanded = stitchType.GetProperty("PanelExpanded",
-            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        var onEnded = stitchType.GetMethod("OnRunEnded", AllStatic);
+        var onMultiplayerStarted = stitchType.GetMethod("OnMultiplayerRunStarted", AllStatic);
+        var recordHistorySeeds = stitchType.GetMethod("RecordHistorySeeds", AllStatic);
+        var drafts = (string[])AccessTools.Field(stitchType, "DraftSeeds").GetValue(null);
+        var activeField = stitchType.GetField("ActiveSeeds", AllStatic);
+        var setExpanded = stitchType.GetMethod("SetPanelExpanded", AllStatic);
+        var panelExpanded = stitchType.GetProperty("PanelExpanded", AllStatic);
 
         dataOverride.SetValue(null, dataDir);
         profileOverride.SetValue(null, 1);
 
+        AccountDirectoryChecks(mod, dataDir);
         TransitionChecks(mod, active1Path);
         OutcomeChecks(mod, dataDir);
+        ConfirmationChecks(mod, dataDir);
+        OpeningReplayChecks(mod, dataDir);
         DreadChecks(mod, dataDir);
         StreamChecks(mod, dataDir);
-        BacktrackChecks(mod, dataDir);
-        JumpChecks(mod, dataDir);
         AncientChecks(mod, dataDir);
-        RecordIdentityChecks(mod, dataDir);
+        RecordIdentityChecks(mod, dataDir, gameFiles);
         RelicSnapshotChecks(mod, dataDir);
-        OccupiedFileChecks(mod, dataDir);
-        QueuedWriteChecks(mod, dataDir);
-        OrphanStageChecks(mod, dataDir);
-        StagedHistoryChecks(mod, dataDir);
-        PendingConflictChecks(mod, dataDir);
         SettingsRecoveryChecks(mod, dataDir);
         RecordRecoveryChecks(mod, dataDir);
         ProgressChecks(mod, dataDir);
+        VisitRecoveryChecks(mod, dataDir);
         LegacyInputChecks(mod, dataDir);
+        LegacyMenuChecks(mod, dataDir);
 
-        // SeedHash must produce the same base value RunRngSet does, including
-        // the legacy "old..." seed format used by migrated saves.
-        var seedHash = stitchType.GetMethod("SeedHash",
-            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-        var activeNow = (string[])activeField.GetValue(null);
-        activeNow[1] = s2;
-        Check("seed hash matches RunRngSet",
-            (ulong)seedHash.Invoke(null, new object[] { 1 }) == new RunRngSet(s2).Seed);
-        activeNow[1] = "oldabcde1234";
+        var rootSeed = AccessTools.Method(stitchType, "RootSeedFor").CreateDelegate<Func<string, ulong>>();
+        Check("seed hash matches RunRngSet", rootSeed(s2) == new RunRngSet(s2).Seed);
         Check("seed hash matches RunRngSet for old-prefixed seeds",
-            (ulong)seedHash.Invoke(null, new object[] { 1 }) == new RunRngSet("oldabcde1234").Seed);
-        activeNow[1] = "";
+            rootSeed("oldabcde1234") == new RunRngSet("oldabcde1234").Seed);
 
-        // ---- 1. Startup clears the session draft mirror ----
-        File.WriteAllText(draftPath, JsonSerializer.Serialize(new
-        {
-            version = 1,
-            act1 = s1,
-            act2 = s2,
-            act3 = s3
-        }));
+        // ---- 1. The three fields start empty each session ----
         loadPersisted.Invoke(null, null);
-
-        Check("startup creates the draft mirror", File.Exists(draftPath));
-        JsonElement draft = ReadJson(draftPath);
-        Check("startup empties act1", StringProp(draft, "act1") == "", StringProp(draft, "act1"));
-        Check("startup empties act2", StringProp(draft, "act2") == "", StringProp(draft, "act2"));
-        Check("startup empties act3", StringProp(draft, "act3") == "", StringProp(draft, "act3"));
-        Check("startup writes draft schema 1",
-            draft.TryGetProperty("version", out JsonElement draftSchema) && draftSchema.GetInt32() == 1,
-            draft.TryGetProperty("version", out JsonElement draftSchemaProbe)
-                ? draftSchemaProbe.ToString()
-                : "<missing>");
-        Check("startup keeps the note", StringProp(draft, "note").Length > 0);
+        Check("startup leaves all three draft fields empty", drafts is ["", "", ""]);
+        Check("startup creates no draft file", !File.Exists(draftPath) && !File.Exists(draftPath + ".pending"));
         Check("startup writes no global active_run.json", !File.Exists(legacyActivePath));
-
-        var drafts = (string[])draftField.GetValue(null);
-        Check("in-memory draft starts empty",
-            drafts[0] == "" && drafts[1] == "" && drafts[2] == "");
 
         // ---- 1b. Settings key compatibility ----
         string settingsPath = Path.Combine(dataDir, "settings.json");
@@ -831,10 +872,9 @@ partial class Program
             AccessTools.Property(stitchType, "PreferredPolicy").GetValue(null).ToString() == policy &&
             (bool)AccessTools.Property(stitchType, "PreferUniqueAncients").GetValue(null) == unique;
         Check("legacy settings use Resume and keep Ancient selection off for new runs", Preferences("Resume", false));
-        var setOptions = AccessTools.Method(stitchType, "SetOptions");
-        setOptions.Invoke(null, new object[] { Policy("Continue"), true });
+        SetTestOptions(stitchType, Policy("Continue"), true);
         AccessTools.Method(stitchType, "PersistSettings").Invoke(null, null);
-        setOptions.Invoke(null, new object[] { Policy("Reset"), false });
+        SetTestOptions(stitchType, Policy("Reset"), false);
         loadPersisted.Invoke(null, null);
         Check("saved stream and Ancient settings survive startup with the panel collapsed",
             Preferences("Continue", true) && !(bool)panelExpanded.GetValue(null));
@@ -847,24 +887,19 @@ partial class Program
         setExpanded.Invoke(null, new object[] { true });
         File.WriteAllText(settingsPath, "{\"panel_expanded\": true}");
 
-        // ---- 2. Every edit rewrites the mirror immediately ----
-        setDraft.Invoke(null, new object[] { 0, s1 });
-        setDraft.Invoke(null, new object[] { 1, s2 });
-        setDraft.Invoke(null, new object[] { 2, s3 });
-        draft = ReadJson(draftPath);
-        Check("typing act1 rewrites the file", StringProp(draft, "act1") == s1, StringProp(draft, "act1"));
-        Check("typing act2 rewrites the file", StringProp(draft, "act2") == s2, StringProp(draft, "act2"));
-        Check("typing act3 rewrites the file", StringProp(draft, "act3") == s3, StringProp(draft, "act3"));
-
-        setDraft.Invoke(null, new object[] { 1, (string)null });
-        draft = ReadJson(draftPath);
-        Check("deleting act2 rewrites the file", StringProp(draft, "act2") == "");
-        Check("act3 survives deleting act2", StringProp(draft, "act3") == s3);
-        setDraft.Invoke(null, new object[] { 1, s2 });
+        // ---- 2. Edits stay in memory ----
+        setDraft(0, s1);
+        setDraft(1, s2);
+        setDraft(2, s3);
+        Check("typing fills all three draft fields", drafts.SequenceEqual([s1, s2, s3]));
+        setDraft(1, null);
+        Check("deleting ACT2 leaves ACT1 and ACT3 intact", drafts.SequenceEqual([s1, "", s3]));
+        setDraft(1, s2);
+        Check("editing creates no draft file", !File.Exists(draftPath) && !File.Exists(draftPath + ".pending"));
 
         // ---- 3. Starting a run snapshots the draft once ----
         var custom = FakeRun(s1, true);
-        bool armed = (bool)beginRun.Invoke(null, new object[] { custom });
+        bool armed = BeginTestRun(stitchType, custom);
         Check("custom run with act2/3 is armed", armed);
         Check("profile 1 uses active_run1.json", File.Exists(active1Path));
 
@@ -889,61 +924,32 @@ partial class Program
         Check("custom act 3 seed", (bool)tryText.Invoke(null, act3Args) && (string)act3Args[2] == s3,
             (string)act3Args[2]);
 
-        // ---- 3b. The root seed follows the current act (G) ----
-        var applyRoot = stitchType.GetMethod("ApplyRootSeed",
-            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-        Check("RunRngSet.Seed backing field found",
-            typeof(RunRngSet).GetField("<Seed>k__BackingField",
-                BindingFlags.Instance | BindingFlags.NonPublic) != null);
-
-        Check("root seed follows act 2",
-            (bool)applyRoot.Invoke(null, new object[] { custom, 1 }) &&
-            custom.Rng.Seed == new RunRngSet(s2).Seed);
-        Check("root seed follows act 3",
-            (bool)applyRoot.Invoke(null, new object[] { custom, 2 }) &&
-            custom.Rng.Seed == new RunRngSet(s3).Seed);
-
         var activeSeedsNow = (string[])activeField.GetValue(null);
-        string savedAct3Seed = activeSeedsNow[2];
-        activeSeedsNow[2] = "";
-        Check("an act without its own seed restores the run seed",
-            (bool)applyRoot.Invoke(null, new object[] { custom, 2 }) &&
-            custom.Rng.Seed == new RunRngSet(s1).Seed);
-        activeSeedsNow[2] = savedAct3Seed;
-
-        // Move it forward again, then Act 1 must put the run seed back.
-        applyRoot.Invoke(null, new object[] { custom, 2 });
-        Check("root seed returns to the run seed for act 1",
-            (bool)applyRoot.Invoke(null, new object[] { custom, 0 }) &&
-            custom.Rng.Seed == new RunRngSet(s1).Seed,
-            custom.Rng.Seed.ToString());
-        Check("changing the root seed keeps the run seed string",
-            custom.Rng.StringSeed == s1);
-
-        setDraft.Invoke(null, new object[] { 2, "DRAFTACT3" });
+        setDraft(2, "DRAFTACT3");
         object[] act3AfterEdit = { custom, 2, null };
         Check("editing the draft does not change the started run",
             (bool)tryText.Invoke(null, act3AfterEdit) && (string)act3AfterEdit[2] == s3,
             (string)act3AfterEdit[2]);
 
-        var hasStitchedBefore = stitchType.GetMethod("HasStitchedActBefore",
-            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        var shouldRestore = stitchType.GetMethod("ShouldRestoreRunStreams", AllStatic);
+        string ConfiguredSeed(int index)
+        {
+            object[] args = [custom, index, null];
+            return (bool)tryText.Invoke(null, args) ? (string)args[2] : null;
+        }
         activeSeedsNow[1] = s2;
         activeSeedsNow[2] = "";
-        Check("HasStitchedActBefore detects stitched act 2 before act 3",
-            (bool)hasStitchedBefore.Invoke(null, new object[] { custom, 2 }));
+        Check("a blank Act 3 still sees the configured Act 2 seed",
+            ConfiguredSeed(1) == s2 && ConfiguredSeed(2) == null);
         activeSeedsNow[1] = "";
         activeSeedsNow[2] = s3;
-        Check("HasStitchedActBefore is false when act 2 was unstitched",
-            !(bool)hasStitchedBefore.Invoke(null, new object[] { custom, 1 }) &&
-            !(bool)hasStitchedBefore.Invoke(null, new object[] { custom, 2 }));
+        Check("a configured Act 3 with a blank Act 2 has no earlier stream switch",
+            ConfiguredSeed(1) == null && ConfiguredSeed(2) == s3 &&
+            !(bool)shouldRestore.Invoke(null, [1]) && !(bool)shouldRestore.Invoke(null, [2]));
         activeSeedsNow[1] = s2;
 
         // ---- 3d. Blank acts after a stitched one restore the run's streams ----
-        var shouldRestore = stitchType.GetMethod("ShouldRestoreRunStreams",
-            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-        var noteReseeded = stitchType.GetMethod("RecordTransition",
-            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        var noteReseeded = stitchType.GetMethod("RecordTransition", AllStatic);
         Check("streams are not restored before a stitched act reseeded them",
             !(bool)shouldRestore.Invoke(null, new object[] { 2 }));
         noteReseeded.Invoke(null, new object[] { 1, true, false, false });
@@ -954,7 +960,7 @@ partial class Program
 
         // Continuing in a stitched Act 2 (CurrentActIndex == 1) with Act 3 blank
         // must remember that Act 2 already reseeded the streams.
-        var act2Continue = FakeRun(s1, true);
+        var act2Continue = BareRun(s1, true);
         SetField(act2Continue, "_currentActIndex", 1);
         SetField(RunManager.Instance, "<State>k__BackingField", act2Continue);
         File.WriteAllText(active1Path, JsonSerializer.Serialize(new
@@ -968,7 +974,10 @@ partial class Program
             act2 = s2,
             act3 = ""
         }));
-        AdoptStandard(s1);
+        var savedSecond = FakeSaveRun(s1, 0L);
+        savedSecond.CurrentActIndex = 1;
+        savedSecond.Players[0].Rng.Seed = StringHelper.GetDeterministicHashCode(s2);
+        adopt.Invoke(null, [savedSecond]);
         Check("continuing in stitched act 2 marks streams for restore in blank act 3",
             (bool)shouldRestore.Invoke(null, new object[] { 2 }));
         SetField(act2Continue, "_currentActIndex", 0);
@@ -978,19 +987,22 @@ partial class Program
         SetField(RunManager.Instance, "<State>k__BackingField", null);
 
         // Re-persist the 3-act run record for section 4's profile checks.
-        setDraft.Invoke(null, new object[] { 1, s2 });
-        setDraft.Invoke(null, new object[] { 2, s3 });
-        beginRun.Invoke(null, new object[] { custom });
+        setDraft(1, s2);
+        setDraft(2, s3);
+        BeginTestRun(stitchType, custom);
 
         // ---- 4. A run in save/profile 2 cannot overwrite save 1's record ----
         profileOverride.SetValue(null, 2);
+        onProfileChanged.Invoke(null, [2]);
+        Check("switching profiles keeps the session draft and drops the old run",
+            drafts.SequenceEqual([s1, s2, s3]) && !(bool)tryText.Invoke(null, [custom, 1, null]));
         string p2seed = "P2SEED000001";
         string p2act2 = "P2ACT2SEED01";
         string p2act3 = "P2ACT3SEED01";
-        setDraft.Invoke(null, new object[] { 1, p2act2 });
-        setDraft.Invoke(null, new object[] { 2, p2act3 });
+        setDraft(1, p2act2);
+        setDraft(2, p2act3);
         var profile2Run = FakeRun(p2seed, true);
-        Check("profile 2 run is armed", (bool)beginRun.Invoke(null, new object[] { profile2Run }));
+        Check("profile 2 run is armed", BeginTestRun(stitchType, profile2Run));
         Check("profile 2 uses active_run2.json", File.Exists(active2Path));
         Check("profile 2 record keeps its own seeds",
             StringProp(ReadJson(active2Path), "act2") == p2act2,
@@ -1001,17 +1013,16 @@ partial class Program
 
         // Back to profile 1: loading save 1 must restore from active_run1.json.
         profileOverride.SetValue(null, 1);
-        setDraft.Invoke(null, new object[] { 1, s2 });
-        setDraft.Invoke(null, new object[] { 2, "DRAFTACT3" });
+        onProfileChanged.Invoke(null, [1]);
+        setDraft(1, s2);
+        setDraft(2, "DRAFTACT3");
         Array.Clear((string[])activeField.GetValue(null), 0, 3);
         AdoptStandard(s1);
         object[] loadedAct3 = { custom, 2, null };
         Check("save load restores act 3",
             (bool)tryText.Invoke(null, loadedAct3) && (string)loadedAct3[2] == s3,
             (string)loadedAct3[2]);
-        Check("save load leaves the draft alone",
-            ((string[])draftField.GetValue(null))[2] == "DRAFTACT3",
-            ((string[])draftField.GetValue(null))[2]);
+        Check("save load leaves the draft alone", drafts.SequenceEqual([s1, s2, "DRAFTACT3"]));
 
         // Loading save 2 must restore profile 2's record instead.
         profileOverride.SetValue(null, 2);
@@ -1051,15 +1062,15 @@ partial class Program
             act2 = s2,
             act3 = s3
         }));
-        onProfileInitialized.Invoke(null, new object[] { 1 });
+        onProfileChanged.Invoke(null, new object[] { 1 });
         Check("profile init does not import a global record", !File.Exists(active1Path));
         File.Delete(legacyActivePath);
 
         // Re-arm a profile-1 record for the checks that follow.
-        setDraft.Invoke(null, new object[] { 1, s2 });
-        setDraft.Invoke(null, new object[] { 2, s3 });
+        setDraft(1, s2);
+        setDraft(2, s3);
         Check("profile 1 run re-armed before the next checks",
-            (bool)beginRun.Invoke(null, new object[] { custom }));
+            BeginTestRun(stitchType, custom));
         Check("profile 1 record exists again", File.Exists(active1Path));
 
         // The 1.0.0 build has no compatibility layer to carry around.
@@ -1072,25 +1083,21 @@ partial class Program
             stitchType.GetMethod("MigrateLegacyDirectory", nonPublic) == null &&
             stitchType.GetMethod("MigrateLegacyRunRecord", nonPublic) == null);
 
-        setDraft.Invoke(null, new object[] { 1, s2 });
-        setDraft.Invoke(null, new object[] { 2, s3 });
+        setDraft(1, s2);
+        setDraft(2, s3);
 
         // ---- 4c. Record version compatibility ----
         var modHealthType = mod.GetType("StitchtheSpire2.Core.ModHealth");
-        var recordIssueProp = stitchType.GetProperty("RecordIssue",
-            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-        var gameVersionProp = modHealthType.GetProperty("GameVersion",
-            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-        var modVersionField = modHealthType.GetField("ModVersion",
-            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        var recordIssueProp = stitchType.GetProperty("RecordIssue", AllStatic);
+        var gameVersionProp = modHealthType.GetProperty("GameVersion", AllStatic);
+        var modVersionField = modHealthType.GetField("ModVersion", AllStatic);
 
         Check($"assembly reports mod version {ExpectedModVersion}",
             (string)modVersionField.GetValue(null) == ExpectedModVersion);
 
         gameVersionProp.SetValue(null, "0.115.0");
 
-        var recordSchemaField = stitchType.GetField("RecordSchema",
-            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        var recordSchemaField = stitchType.GetField("RecordSchema", AllStatic);
         int recordSchema = (int)recordSchemaField.GetValue(null);
         Check("record schema is 1", recordSchema == 1, recordSchema.ToString());
 
@@ -1172,35 +1179,33 @@ partial class Program
 
         // ---- 4d. A failed self-check keeps rooms and root seed vanilla ----
         var replayType = mod.GetType("StitchtheSpire2.Core.ActRoomReplay");
-        var setTrusted = replayType.GetMethod("SetTrustedForTest",
-            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
-        var trustedProp = replayType.GetProperty("Trusted",
-            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-        var tryInstall = replayType.GetMethod("TryInstall",
-            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic,
-            null,
-            new[] { typeof(RunState), typeof(int), typeof(string), typeof(string).MakeByRefType() },
-            null);
+        var setTrusted = replayType.GetMethod("Restore", AllStatic);
+        var trustedProp = replayType.GetProperty("Trusted", AllStatic);
 
         setTrusted.Invoke(null, new object[] { false, "unit-test" });
         Check("a failed self-check marks replay untrusted", !(bool)trustedProp.GetValue(null));
 
         var mapOnlyRun = FakeRun(s1, true);
-        setDraft.Invoke(null, new object[] { 1, s2 });
-        setDraft.Invoke(null, new object[] { 2, s3 });
-        Check("a map-only run is still armed", (bool)beginRun.Invoke(null, new object[] { mapOnlyRun }));
+        setDraft(1, s2);
+        setDraft(2, s3);
+        Check("a map-only run is still armed", BeginTestRun(stitchType, mapOnlyRun));
         Check("a new run starts with a trusted replay verdict", (bool)trustedProp.GetValue(null));
 
-        // The self-check runs after the run is armed, so a failure at that point
-        // must keep the run map-only even though BeginRun reset the verdict.
+        // Simulate a failed verdict and check both consumers.
         setTrusted.Invoke(null, new object[] { false, "unit-test" });
-        Check("a failed self-check keeps the root seed on the run seed",
-            !(bool)applyRoot.Invoke(null, new object[] { mapOnlyRun, 1 }) &&
-            mapOnlyRun.Rng.Seed == new RunRngSet(s1).Seed);
-        object[] installArgs = { mapOnlyRun, 1, s2, "" };
+        var originalRooms = mapOnlyRun.Acts[1].GetRoomsDebug();
+        var previousRun = RunManager.Instance.DebugOnlyGetState();
+        SetField(RunManager.Instance, "<State>k__BackingField", mapOnlyRun);
+        try
+        {
+            AccessTools.Method(mod.GetType("StitchtheSpire2.Hooks.ActTransitionHook"), "BeforeSetAct")
+                .Invoke(null, new object[] { RunManager.Instance, 1 });
+        }
+        finally { SetField(RunManager.Instance, "<State>k__BackingField", previousRun); }
+        Check("a failed self-check keeps the root seed on the run seed", mapOnlyRun.Rng.Seed == new RunRngSet(s1).Seed);
         Check("a failed self-check refuses to install rooms",
-            !(bool)tryInstall.Invoke(null, installArgs) &&
-            ((string)installArgs[3]).Length > 0);
+            ReferenceEquals(originalRooms, mapOnlyRun.Acts[1].GetRoomsDebug()) &&
+            AccessTools.Method(stitchType, "ResultFor").Invoke(null, new object[] { 1 }).ToString() == "MapOnly");
 
         // Ending that run, continuing another save, or switching profiles must
         // clear the stale untrusted verdict from memory.
@@ -1211,6 +1216,11 @@ partial class Program
         WriteRunRecord(recordSchema, "1.0.0", "0.115.0");
         AdoptStandard(schemaRunSeed);
         Check("adopting a valid save resets replay trust", (bool)trustedProp.GetValue(null));
+
+        var schemaSave = FakeSaveRun(schemaRunSeed, 0L);
+        setTrusted.Invoke(null, new object[] { false, "unit-test" });
+        AbandonFromMenu(mod, schemaSave);
+        Check("abandoning saved run resets replay trust", (bool)trustedProp.GetValue(null) && !File.Exists(active1Path));
 
         // A record written after a failed self-check must keep that verdict:
         // Continue stays map-only instead of trusting a replay already proved wrong.
@@ -1223,25 +1233,30 @@ partial class Program
             (bool)tryText.Invoke(null, new object[] { schemaRun, 2, null }));
         setTrusted.Invoke(null, new object[] { true, "" });
 
+        byte[] validSchemaRecord = File.ReadAllBytes(active1Path);
         WriteRunRecord(99, "1.0.0", "0.115.0");
+        byte[] refusedSchemaRecord = File.ReadAllBytes(active1Path);
         AdoptStandard(schemaRunSeed);
         Check("refused record populates RecordIssue before abandon",
             ((string)recordIssueProp.GetValue(null)).Length > 0);
-        setTrusted.Invoke(null, new object[] { false, "unit-test" });
-        onSavedAbandoned.Invoke(null, null);
+        AbandonFromMenu(mod, schemaSave);
+        Check("main-menu abandon preserves an incompatible record and reports the failed deletion",
+            File.ReadAllBytes(active1Path).SequenceEqual(refusedSchemaRecord) &&
+            AccessTools.Property(stitchType, "Notice").GetValue(null).ToString() == "WriteFailed" &&
+            ((string)recordIssueProp.GetValue(null)).Length > 0);
+        File.WriteAllBytes(active1Path, validSchemaRecord);
+        AbandonFromMenu(mod, schemaSave);
         Check("abandoning saved run clears RecordIssue",
-            ((string)recordIssueProp.GetValue(null)).Length == 0);
-        Check("abandoning saved run resets replay trust", (bool)trustedProp.GetValue(null));
+            ((string)recordIssueProp.GetValue(null)).Length == 0 && !File.Exists(active1Path));
 
         // Re-arm a profile-1 record for section 5 ("leaves the active record alone").
-        setDraft.Invoke(null, new object[] { 1, s2 });
-        setDraft.Invoke(null, new object[] { 2, s3 });
+        setDraft(1, s2);
+        setDraft(2, s3);
         Check("profile 1 run re-armed after abandon check",
-            (bool)beginRun.Invoke(null, new object[] { custom }));
+            BeginTestRun(stitchType, custom));
 
         // The record carries the replay verdict so Continue can restore it.
-        var refreshRecord = stitchType.GetMethod("RefreshActiveRecord",
-            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        var refreshRecord = stitchType.GetMethod("RefreshActiveRecord", AllStatic);
         JsonElement trustedRecord = ReadJson(active1Path);
         Check("the active-run record carries replay trust",
             trustedRecord.TryGetProperty("replay_trusted", out JsonElement trustedField) &&
@@ -1259,12 +1274,9 @@ partial class Program
 
         // ---- 4e. The mod's own UI strings follow the game language ----
         var l10nType = mod.GetType("StitchtheSpire2.Core.L10n");
-        var setLanguage = l10nType.GetMethod("SetLanguageOverrideForTest",
-            BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
-        var actLabel = l10nType.GetMethod("ActLabel",
-            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-        var placeholder = l10nType.GetMethod("Placeholder",
-            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        var setLanguage = l10nType.GetMethod("SetLanguageOverrideForTest", AllStatic);
+        var actLabel = l10nType.GetMethod("ActLabel", AllStatic);
+        var placeholder = l10nType.GetMethod("Placeholder", AllStatic);
 
         setLanguage.Invoke(null, new object[] { "eng" });
         Check("English act label",
@@ -1301,25 +1313,24 @@ partial class Program
 
         // ---- 5. Non-custom and collapsed runs stay vanilla ----
         var normal = FakeRun(s1, false);
-        Check("normal run is not armed", !(bool)beginRun.Invoke(null, new object[] { normal }));
+        Check("normal run is not armed", !BeginTestRun(stitchType, normal));
         object[] normalArgs = { normal, 1, null };
         Check("normal run is ignored", !(bool)tryText.Invoke(null, normalArgs));
         Check("normal run leaves the active record alone", File.Exists(active1Path));
 
         setExpanded.Invoke(null, new object[] { false });
         var collapsed = FakeRun("COLLAPSED001", true);
-        Check("collapsed run is not armed", !(bool)beginRun.Invoke(null, new object[] { collapsed }));
+        Check("collapsed run is not armed", !BeginTestRun(stitchType, collapsed));
         object[] collapsedArgs = { collapsed, 1, null };
         Check("collapsed run act 2 ignored", !(bool)tryText.Invoke(null, collapsedArgs));
-        Check("collapsed run keeps the draft text",
-            ((string[])draftField.GetValue(null))[1] == s2);
+        Check("collapsed run keeps the draft text", drafts.SequenceEqual([s1, s2, s3]));
         Check("collapsed run leaves the active record alone", File.Exists(active1Path));
         Check("PanelExpanded off", !(bool)panelExpanded.GetValue(null));
         setExpanded.Invoke(null, new object[] { true });
 
         // ---- 6. Only victory/abandon removes that profile's active record ----
         var ended = FakeRun(s1, true);
-        Check("run for the end test is armed", (bool)beginRun.Invoke(null, new object[] { ended }));
+        Check("run for the end test is armed", BeginTestRun(stitchType, ended));
         Check("active record exists while the run is alive", File.Exists(active1Path));
 
         // Ordinary death: the record is left on disk, in-memory ownership ends.
@@ -1327,24 +1338,24 @@ partial class Program
         Check("ordinary death leaves the active record", File.Exists(active1Path));
 
         // Voluntary abandon: the record is removed.
-        Check("run re-armed after death", (bool)beginRun.Invoke(null, new object[] { ended }));
+        Check("run re-armed after death", BeginTestRun(stitchType, ended));
         onEnded.Invoke(null, new object[] { false, true, ended });
         Check("abandon removes the active record", !File.Exists(active1Path));
 
         // Victory: the record is removed.
-        Check("run re-armed after abandon", (bool)beginRun.Invoke(null, new object[] { ended }));
+        Check("run re-armed after abandon", BeginTestRun(stitchType, ended));
         onEnded.Invoke(null, new object[] { true, false, ended });
         Check("victory removes the active record", !File.Exists(active1Path));
 
         // Ending save 2 must not remove save 1's record.
-        Check("profile 1 run re-armed", (bool)beginRun.Invoke(null, new object[] { ended }));
+        Check("profile 1 run re-armed", BeginTestRun(stitchType, ended));
         Check("profile 1 record exists again", File.Exists(active1Path));
         profileOverride.SetValue(null, 2);
-        setDraft.Invoke(null, new object[] { 1, p2act2 });
-        setDraft.Invoke(null, new object[] { 2, p2act3 });
+        setDraft(1, p2act2);
+        setDraft(2, p2act3);
         var p2Ended = FakeRun(p2seed, true);
         Check("profile 2 run for the end test is armed",
-            (bool)beginRun.Invoke(null, new object[] { p2Ended }));
+            BeginTestRun(stitchType, p2Ended));
         Check("profile 2 record exists", File.Exists(active2Path));
         onEnded.Invoke(null, new object[] { true, false, p2Ended });
         Check("profile 2 victory removes only its own record", !File.Exists(active2Path));
@@ -1353,16 +1364,16 @@ partial class Program
 
         // ---- 6b. Main-menu abandon of a saved run (OnEnded never runs) ----
         Check("profile 1 record is present before main-menu abandon", File.Exists(active1Path));
-        onSavedAbandoned.Invoke(null, null);
+        AbandonFromMenu(mod, FakeSaveRun(s1, 0L));
         Check("main-menu abandon removes active_run1.json", !File.Exists(active1Path));
 
         // ---- 6c. Finished runs keep their per-act seeds for the history screen ----
         string history1Path = Path.Combine(dataDir, "history_seeds1.json");
         string history2Path = Path.Combine(dataDir, "history_seeds2.json");
-        setDraft.Invoke(null, new object[] { 1, s2 });
-        setDraft.Invoke(null, new object[] { 2, s3 });
+        setDraft(1, s2);
+        setDraft(2, s3);
         Check("profile 1 run re-armed for history recording",
-            (bool)beginRun.Invoke(null, new object[] { FakeRun(s1, true) }));
+            BeginTestRun(stitchType, FakeRun(s1, true)));
 
         recordHistorySeeds.Invoke(null, new object[] { FakeSaveRun(s1, 777001L) });
         Check("finished-run history seeds are written", File.Exists(history1Path));
@@ -1383,11 +1394,10 @@ partial class Program
             StringProp(historyFile.GetProperty("entries").GetProperty("777001"), "act3") == s3,
             StringProp(historyFile.GetProperty("entries").GetProperty("777001"), "act3"));
 
-        object[] historyLookup = { 777001L, null };
+        var historyLookup = HistorySeeds(stitchType, 777001L);
         Check("history lookup finds the finished run",
-            (bool)tryHistorySeeds.Invoke(null, historyLookup) &&
-            ((string[])historyLookup[1])[1] == s2,
-            historyLookup[1] is string[] foundSeeds ? foundSeeds[1] : "<not found>");
+            historyLookup?.SequenceEqual(new[] { s1, s2, s3 }) == true,
+            historyLookup?[1] ?? "<not found>");
 
         // A blank act runs on the run seed, so that is the seed the row shows.
         activeSeedsNow[2] = "";
@@ -1444,36 +1454,30 @@ partial class Program
             !ReadJson(history1Path).GetProperty("entries").TryGetProperty("777005", out _));
         profileOverride.SetValue(null, 1);
 
-        object[] unknownHistory = { 999999L, null };
         Check("an unknown history start time is not found",
-            !(bool)tryHistorySeeds.Invoke(null, unknownHistory));
+            HistorySeeds(stitchType, 999999L) == null);
 
-        // ---- 7. Explicit clear (the exit hook's action) ----
-        setDraft.Invoke(null, new object[] { 0, s1 });
-        setDraft.Invoke(null, new object[] { 1, s2 });
-        setDraft.Invoke(null, new object[] { 2, s3 });
-        clearDraft.Invoke(null, null);
-        draft = ReadJson(draftPath);
-        Check("clear empties the mirror", StringProp(draft, "act1") == "" &&
-            StringProp(draft, "act2") == "" && StringProp(draft, "act3") == "");
-
-        // ---- 7b. A late TextChanged during teardown cannot refill the file ----
-        setDraft.Invoke(null, new object[] { 0, s1 });
-        setDraft.Invoke(null, new object[] { 1, s2 });
-        setDraft.Invoke(null, new object[] { 2, s3 });
-        clearForExit.Invoke(null, null);
-        setDraft.Invoke(null, new object[] { 1, "LATECHANGE" });
-        draft = ReadJson(draftPath);
-        Check("exit clear ignores late field changes", StringProp(draft, "act2") == "",
-            StringProp(draft, "act2"));
-        Check("in-memory draft stays empty after exit", drafts[2] == "", drafts[2]);
+        // ---- 7. Older versions left a draft on disk ----
+        string oldDraft = JsonSerializer.Serialize(new { version = 1, act1 = s1, act2 = s2, act3 = s3 });
+        File.WriteAllText(draftPath, oldDraft);
+        File.SetLastWriteTimeUtc(draftPath, DateTime.UnixEpoch);
+        setDraft(0, "PREVIOUS");
         loadPersisted.Invoke(null, null);
+        Check("restart discards the previous session and ignores the old draft", drafts is ["", "", ""]);
+        setDraft(0, "FRESH");
+        setDraft(1, s2);
+        setDraft(2, s3);
+        clearDraft();
+        Check("clear empties all three draft fields", drafts is ["", "", ""]);
+        Check("startup, editing and clearing leave the old draft untouched",
+            File.Exists(draftPath) && File.ReadAllText(draftPath) == oldDraft &&
+            File.GetLastWriteTimeUtc(draftPath) == DateTime.UnixEpoch && !File.Exists(draftPath + ".pending"));
 
-        // ---- 7c. Ownership guard and the singleplayer-only multiplayer gate ----
-        setDraft.Invoke(null, new object[] { 1, s2 });
-        setDraft.Invoke(null, new object[] { 2, s3 });
+        // ---- 7b. Multiplayer drops ownership of the singleplayer run ----
+        setDraft(1, s2);
+        setDraft(2, s3);
         var owner = FakeRun("OWNERRUN0001", true);
-        Check("owner run is armed", (bool)beginRun.Invoke(null, new object[] { owner }));
+        Check("owner run is armed", BeginTestRun(stitchType, owner));
         Check("owner record exists", File.Exists(active1Path));
 
         // A run the mod did not arm must not delete the armed record.
@@ -1482,15 +1486,16 @@ partial class Program
         Check("unowned run end leaves the owner record", File.Exists(active1Path));
 
         // A multiplayer run clears in-memory ownership but leaves the file alone.
-        Check("owner run re-armed", (bool)beginRun.Invoke(null, new object[] { owner }));
+        Check("owner run re-armed", BeginTestRun(stitchType, owner));
         onMultiplayerStarted.Invoke(null, null);
         object[] mpArgs = { owner, 1, null };
         Check("multiplayer start clears stitching", !(bool)tryText.Invoke(null, mpArgs));
+        Check("multiplayer leaves the singleplayer draft alone", drafts.SequenceEqual(["", s2, s3]));
         Check("multiplayer start leaves the owner record", File.Exists(active1Path));
 
         // The owner's own victory still removes it.
         Check("owner run re-armed after multiplayer",
-            (bool)beginRun.Invoke(null, new object[] { owner }));
+            BeginTestRun(stitchType, owner));
         onEnded.Invoke(null, new object[] { true, false, owner });
         Check("owner victory removes its record", !File.Exists(active1Path));
 
@@ -1501,8 +1506,7 @@ partial class Program
             // Install through the mod's own component installer, so this test
             // exercises exactly the path ModEntry.Initialize() uses.
             var modEntry = mod.GetType("StitchtheSpire2.ModEntry");
-            var installHooks = modEntry.GetMethod("InstallHooks",
-                BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            var installHooks = modEntry.GetMethod("InstallHooks", AllStatic);
             Check("ModEntry.InstallHooks found", installHooks != null);
             installHooks.Invoke(null, new object[] { harmony });
 
@@ -1520,6 +1524,7 @@ partial class Program
 
             var runEnded = typeof(RunManager).GetMethod("OnEnded");
             Check("OnEnded patch bound", runEnded != null &&
+                (Harmony.GetPatchInfo(runEnded)?.Prefixes.Count ?? 0) == 1 &&
                 (Harmony.GetPatchInfo(runEnded)?.Postfixes.Count ?? 0) == 1);
 
             var historyCreated = AccessTools.Method(typeof(RunHistoryUtilities), "CreateRunHistoryEntry");
@@ -1548,6 +1553,7 @@ partial class Program
 
             var mainMenuAbandon = typeof(NMainMenu).GetMethod("AbandonRun");
             Check("NMainMenu.AbandonRun patch bound", mainMenuAbandon != null &&
+                (Harmony.GetPatchInfo(mainMenuAbandon)?.Prefixes.Count ?? 0) == 1 &&
                 (Harmony.GetPatchInfo(mainMenuAbandon)?.Postfixes.Count ?? 0) == 1);
 
             var loadRun = typeof(RunManager).GetMethod("InitializeSavedRun",
@@ -1566,8 +1572,6 @@ partial class Program
             Check("StandardActMap ctor patch bound", mapCtor != null &&
                 (Harmony.GetPatchInfo(mapCtor)?.Prefixes.Count ?? 0) == 1);
 
-            // The UI components patch the Custom Run screen too; the installer
-            // above has already bound them, so only the resulting counts matter.
             var ready = AccessTools.Method(typeof(NCustomRunScreen), "_Ready");
             Check("NCustomRunScreen._Ready patch bound", ready != null &&
                 (Harmony.GetPatchInfo(ready)?.Postfixes.Count ?? 0) == 1);
@@ -1611,28 +1615,34 @@ partial class Program
                     (Harmony.GetPatchInfo(runReady)?.Postfixes.Count ?? 0) == 1);
             }
 
-            var quit = AccessTools.Method(typeof(NGame), nameof(NGame.Quit));
-            Check("NGame.Quit found", quit != null);
-            if (quit != null)
-            {
-                Check("NGame.Quit prefix bound",
-                    (Harmony.GetPatchInfo(quit)?.Prefixes.Count ?? 0) == 1);
-            }
+            var patched = harmony.GetPatchedMethods().ToArray();
+            Check("the mod patches 21 methods and leaves game exit alone",
+                patched.Length == 21 && patched.All(m => m.DeclaringType != typeof(NGame) || m.Name != "Quit"));
+
+            // An interrupted installation can leave just the postfix. Retrying
+            // must repair only the missing prefix, without running setup twice.
+            harmony.Unpatch(sp, HarmonyPatchType.Prefix, harmony.Id);
+            installHooks.Invoke(null, [harmony]);
+            Check("retrying hook installation restores the missing prefix exactly once",
+                Harmony.GetPatchInfo(sp).Prefixes.Count(p => p.owner == harmony.Id) == 1 &&
+                Harmony.GetPatchInfo(sp).Postfixes.Count(p => p.owner == harmony.Id) == 1 &&
+                Harmony.GetPatchInfo(setUp).Postfixes.Count(p => p.owner == harmony.Id) == 1);
+
+            LobbySeedChecks(mod, sp, mp, mpClient);
         }
         catch (Exception e)
         {
             Check("hook installation", false, e.Message);
         }
 
+        SpoilsMapChecks(mod);
+
         // ---- 9. The 1.0 startup guard accepts a fully patched install ----
         var buildRequirements = mod.GetType("StitchtheSpire2.ModEntry")
-            .GetMethod("BuildRequirements", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
-        var evaluatePatches = modHealthType.GetMethod("EvaluatePatches",
-            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-        var healthState = modHealthType.GetProperty("State",
-            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-        var healthReset = modHealthType.GetMethod("ResetForTest",
-            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            .GetMethod("BuildRequirements", AllStatic);
+        var evaluatePatches = modHealthType.GetMethod("EvaluatePatches", AllStatic);
+        var healthState = modHealthType.GetProperty("State", AllStatic);
+        var healthReset = modHealthType.GetMethod("ResetForTest", AllStatic);
 
         object requirements = buildRequirements.Invoke(null, null);
         evaluatePatches.Invoke(null, new object[] { requirements });
@@ -1640,30 +1650,77 @@ partial class Program
             healthState.GetValue(null).ToString() == "Ok",
             healthState.GetValue(null).ToString());
 
-        // A required requirement whose patch is not attached must disable the mod.
-        var requirementType = mod.GetType("StitchtheSpire2.Core.PatchRequirement");
-        var requirementListType = typeof(List<>).MakeGenericType(requirementType);
-        var fakeRequirements = (IList)Activator.CreateInstance(requirementListType);
-        var requirementCtor = requirementType.GetConstructors()[0];
-        var wrongPatch = mod.GetType("StitchtheSpire2.Hooks.MapSeedHook");
-        fakeRequirements.Add(requirementCtor.Invoke(new object[]
+        void CheckLobbyBinding(string methodName, string missingState)
         {
-            "fake required patch",
-            typeof(RunManager).GetMethod("OnEnded"),
-            wrongPatch,
-            true
-        }));
-        evaluatePatches.Invoke(null, new object[] { fakeRequirements });
-        Check("1.0 guard disables on a missing required patch",
-            healthState.GetValue(null).ToString() == "Disabled",
-            healthState.GetValue(null).ToString());
+            var target = AccessTools.Method(typeof(NCustomRunScreen), methodName);
+            var original = Harmony.GetPatchInfo(target);
+            var prefix = original.Prefixes.Single(p => p.owner == harmony.Id).PatchMethod;
+            var postfix = original.Postfixes.Single(p => p.owner == harmony.Id).PatchMethod;
+            var other = new Harmony(harmony.Id + ".other");
+
+            void CheckGuard(string scenario, string prefixOwner, string expectedState)
+            {
+                var info = Harmony.GetPatchInfo(target);
+                bool prefixMatches = prefixOwner == null ? info.Prefixes.Count == 0 :
+                    info.Prefixes is [var before] && before.owner == prefixOwner && before.PatchMethod == prefix;
+                bool postfixIntact = info.Postfixes is [var after] &&
+                    after.owner == harmony.Id && after.PatchMethod == postfix;
+                healthReset.Invoke(null, null);
+                evaluatePatches.Invoke(null, [requirements]);
+                string actual = healthState.GetValue(null).ToString();
+                string reason = (string)modHealthType.GetProperty("Reason").GetValue(null);
+                Check($"{methodName} {scenario} gives {expectedState}",
+                    prefixMatches && postfixIntact && actual == expectedState &&
+                    (expectedState == "Ok" || reason.Contains(methodName, StringComparison.Ordinal)),
+                    $"{actual} {reason}");
+            }
+
+            harmony.Unpatch(target, HarmonyPatchType.Prefix, harmony.Id);
+            try
+            {
+                CheckGuard("with only the original postfix", null, missingState);
+                other.Patch(target, prefix: new HarmonyMethod(prefix));
+                CheckGuard("with the same prefix installed by another owner", other.Id, missingState);
+            }
+            finally
+            {
+                other.Unpatch(target, HarmonyPatchType.Prefix, other.Id);
+                harmony.Patch(target, prefix: new HarmonyMethod(prefix));
+                healthReset.Invoke(null, null);
+            }
+            CheckGuard("with the original prefix restored", harmony.Id, "Ok");
+        }
+
+        CheckLobbyBinding(nameof(NCustomRunScreen.InitializeMultiplayerAsHost), "Degraded");
+        CheckLobbyBinding(nameof(NCustomRunScreen.InitializeSingleplayer), "Disabled");
         healthReset.Invoke(null, null);
+
+        // A different callback from the same class and owner still leaves the required hook missing.
+        var single = AccessTools.Method(typeof(NCustomRunScreen), nameof(NCustomRunScreen.InitializeSingleplayer));
+        var host = AccessTools.Method(typeof(NCustomRunScreen), nameof(NCustomRunScreen.InitializeMultiplayerAsHost));
+        var singlePostfix = Harmony.GetPatchInfo(single).Postfixes.Single(p => p.owner == harmony.Id).PatchMethod;
+        var hostPostfix = Harmony.GetPatchInfo(host).Postfixes.Single(p => p.owner == harmony.Id).PatchMethod;
+        try
+        {
+            harmony.Unpatch(single, HarmonyPatchType.Postfix, harmony.Id);
+            harmony.Patch(single, postfix: new HarmonyMethod(hostPostfix));
+            evaluatePatches.Invoke(null, [requirements]);
+            Check("1.0 guard disables on a missing required patch",
+                healthState.GetValue(null).ToString() == "Disabled" &&
+                Harmony.GetPatchInfo(single).Postfixes is [var wrong] && wrong.PatchMethod == hostPostfix,
+                healthState.GetValue(null).ToString());
+        }
+        finally
+        {
+            harmony.Unpatch(single, HarmonyPatchType.Postfix, harmony.Id);
+            harmony.Patch(single, postfix: new HarmonyMethod(singlePostfix));
+            healthReset.Invoke(null, null);
+        }
 
         // ---- 10. Reflection field checks in the startup guard ----
         var buildFieldRequirements = mod.GetType("StitchtheSpire2.ModEntry")
-            .GetMethod("BuildFieldRequirements", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
-        var evaluateFields = modHealthType.GetMethod("EvaluateFields",
-            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            .GetMethod("BuildFieldRequirements", AllStatic);
+        var evaluateFields = modHealthType.GetMethod("EvaluateFields", AllStatic);
         object fieldRequirements = buildFieldRequirements.Invoke(null, null);
         evaluateFields.Invoke(null, new object[] { fieldRequirements });
         Check("1.0 guard accepts live reflected fields",
@@ -1671,6 +1728,11 @@ partial class Program
             healthState.GetValue(null).ToString());
 
         var fieldRequirementType = mod.GetType("StitchtheSpire2.Core.FieldRequirement");
+        Check("the startup guard requires both fields used to roll back a room install",
+            new[] { "_rooms", "_sharedAncientSubset" }.All(name =>
+                ((IEnumerable)fieldRequirements).Cast<object>().Any(requirement =>
+                    (bool)fieldRequirementType.GetProperty("Critical").GetValue(requirement) &&
+                    Equals(fieldRequirementType.GetProperty("Field").GetValue(requirement), AccessTools.Field(typeof(ActModel), name)))));
         var fieldListType = typeof(List<>).MakeGenericType(fieldRequirementType);
         var fieldCtor = fieldRequirementType.GetConstructors()[0];
 
@@ -1703,10 +1765,8 @@ partial class Program
         healthReset.Invoke(null, null);
 
         // ---- 10b. The version gate accepts the minimum build and anything newer ----
-        var compareGameVersion = modHealthType.GetMethod("CompareGameVersion",
-            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-        var checkGameVersion = modHealthType.GetMethod("CheckGameVersion",
-            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        var compareGameVersion = modHealthType.GetMethod("CompareGameVersion", AllStatic);
+        var checkGameVersion = modHealthType.GetMethod("CheckGameVersion", AllStatic);
 
         string VersionVerdict(string version)
         {
@@ -1717,6 +1777,8 @@ partial class Program
 
         Check("the verified build passes the version gate",
             VersionVerdict("0.115.0").StartsWith("Ok|"));
+        Check("build metadata, revisions and an omitted patch share the verified game version",
+            new[] { "v0.115", "V0.115.0-preview+7", "0.115.0.4" }.All(v => VersionVerdict(v).StartsWith("Ok|")));
         Check("a newer patch is accepted as unverified",
             VersionVerdict("0.115.7").StartsWith("Unverified|"));
         Check("a newer minor is accepted as unverified, not unsupported",
@@ -1740,23 +1802,20 @@ partial class Program
 
 
         // ---- 11. A disabled mod refuses to stitch anything ----
-        var setEnabled = stitchType.GetMethod("SetEnabled",
-            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-        setDraft.Invoke(null, new object[] { 1, s2 });
-        setDraft.Invoke(null, new object[] { 2, s3 });
+        var setEnabled = stitchType.GetMethod("SetEnabled", AllStatic);
+        setDraft(1, s2);
+        setDraft(2, s3);
         setEnabled.Invoke(null, new object[] { false });
         Check("a disabled mod refuses a new run",
-            !(bool)beginRun.Invoke(null, new object[] { FakeRun("DISABLED0001", true) }));
+            !BeginTestRun(stitchType, FakeRun("DISABLED0001", true)));
         setEnabled.Invoke(null, new object[] { true });
 
         // A runtime disable must reach the UI, not only the log.
         bool healthChanged = false;
         Action healthHandler = () => healthChanged = true;
-        var changedEvent = modHealthType.GetEvent("Changed",
-            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        var changedEvent = modHealthType.GetEvent("Changed", AllStatic);
         changedEvent.AddEventHandler(null, healthHandler);
-        modHealthType.GetMethod("Disable",
-                BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)
+        modHealthType.GetMethod("Disable", AllStatic)
             .Invoke(null, new object[] { "unit-test disable" });
         changedEvent.RemoveEventHandler(null, healthHandler);
         Check("disabling the mod notifies the UI",
@@ -1771,7 +1830,6 @@ partial class Program
             (string)modVersionField.GetValue(null) == mod.GetName().Version?.ToString(3),
             (string)modVersionField.GetValue(null));
 
-        var manifestJson = ReadJson(FindManifest());
         Check("manifest version matches the assembly",
             StringProp(manifestJson, "version") == (string)modVersionField.GetValue(null),
             StringProp(manifestJson, "version"));
@@ -1782,14 +1840,15 @@ partial class Program
             StringProp(manifestJson, "min_game_version"));
         Check("code's minimum game version matches the manifest",
             StringProp(manifestJson, "min_game_version") == (string)modHealthType
-                .GetField("MinimumGameVersion",
-                    BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)
+                .GetField("MinimumGameVersion", AllStatic)
                 .GetValue(null),
             StringProp(manifestJson, "min_game_version"));
 
-        try { Directory.Delete(dataDir, recursive: true); } catch { }
+        StageRecoveryChecks(mod, dataDir);
 
-        Console.WriteLine(_failures == 0 ? "ALL CHECKS PASSED" : $"{_failures} CHECK(S) FAILED");
-        Environment.ExitCode = _failures == 0 ? 0 : 1;
+        // This loads a second copy of the DLL. Finish Harmony's patch lookups
+        // first so they always resolve methods from the installed assembly.
+        FileStoreChecks(mod, dataDir);
+        ActiveOwnershipChecks(mod, dataDir);
     }
 }
