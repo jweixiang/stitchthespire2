@@ -509,14 +509,12 @@ internal static partial class StitchState
         catch (Exception e) when (e is JsonException or InvalidOperationException) { return null; }
     }
 
-    internal static bool ValidActiveEdit(string json, string? legacyTarget)
+    internal static bool ValidActiveEdit(string json)
     {
-        if (ReadIdentity(json, out var root, requireProgress: true) is not { } run)
-            // Keep an incompatible format visible so Continue reports it instead of overwriting it.
-            return legacyTarget == null && root.ValueKind == JsonValueKind.Object &&
-                root.TryGetProperty("schema", out _) && !TryValidateRecord(ReadActiveRunHeader(root), out _);
-        return legacyTarget == null || ReadIdentity(legacyTarget, out _) != null ||
-            run.Id != null && InspectIdentity(legacyTarget, run) is (null, null, false);
+        if (ReadIdentity(json, out var root, requireProgress: true) != null) return true;
+        // Keep an incompatible format visible so Continue reports it instead of overwriting it.
+        return root.ValueKind == JsonValueKind.Object && root.TryGetProperty("schema", out _) &&
+            !TryValidateRecord(ReadActiveRunHeader(root), out _);
     }
 
     // A death can leave an older pair. An interrupted start may replace just one file.

@@ -2,7 +2,8 @@
 
 ## Verify — the release gate
 
-`tests/Verify` runs 1,519 offline checks on Windows. It loads the built
+`tests/Verify` runs 1,525 offline checks on Windows. It checks the mod
+for P/Invoke imports, then loads the built
 `StitchtheSpire2.dll` and game assemblies, then installs the same hooks as
 the game through `ModEntry.InstallHooks`. The suite models one singleplayer
 game instance with one writer to the mod directory.

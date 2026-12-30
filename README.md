@@ -5,9 +5,9 @@
 Choose a seed for each act of Slay the Spire 2. Run one copy of the game
 and select **Singleplayer → Custom → Standard** or **Dread**.
 
-**v1.1.1** improves recovery after file locks and interrupted act changes.
-It also updates keyboard navigation and seed entry.
-[Read the release notes](docs/RELEASE-1.1.1.md).
+**v1.1.1 Revision 1** removes a Windows native call from save recovery.
+The mod still reports version 1.1.1. Look for `loaded 1.1.1 (Revision 1)`
+in the startup log. [Read the release notes](docs/RELEASE-1.1.1-r1.md).
 
 **Before upgrading**, back up the game save and its [seed files](#seed-files)
 together. Continue updates the records. To roll back, restore the whole
@@ -242,9 +242,9 @@ open that build in the original folder before upgrading. For an
 active run, use **Continue** and check which act loads. For a
 `history_seeds<N>.json.pending` file, open **Run History** in the
 matching profile, select the run and wait for the pending file to
-disappear. Close the game before moving files. Copying files on
-Windows can invalidate a pending write that relied on the file's
-change number.
+disappear. Close the game before moving files. Revision 1 applies
+a pending write only when the saved original text matches the file
+on disk. A file change number alone cannot authorize a write.
 
 If a file is readable but can't be replaced, the mod can save changes
 in a single `.pending` file beside it. The next read or save checks
@@ -441,7 +441,7 @@ match SEED2's Act 2. In Act 3, both should switch to SEED3.
 
 * `dotnet build StitchtheSpire2.csproj -c Release` completed with 0 warnings
   and 0 errors.
-* **All 1,519 offline checks passed** (`./scripts/verify.ps1`). The verifier
+* **All 1,525 offline checks passed** (`./scripts/verify.ps1`). The verifier
   loads the mod alongside the game assemblies. It compares each act's rooms
   with `RunManager.GenerateRooms()`, including the A10 second boss, and
   checks relic order and shop stock against a fresh run. It also tests
@@ -457,10 +457,9 @@ match SEED2's Act 2. In Act 3, both should switch to SEED3.
 * With Act 1 fixed at `1`, the verifier compared Acts 2 and 3 against
   fresh runs for seeds `2` through `101`. Both acts matched for all 100
   seeds, including 48 that selected a different starting region.
-These checks used the v0.115.0 game assemblies on Windows. They don't
-render the interface or play through a run. An earlier version passed
-an A10 playtest with seeds `1 / 2 / 3` and console shortcuts. The
-v1.1.1 in-game checks are still pending.
+These checks used the v0.115.0 game assemblies on Windows. Separate
+in-game tests for Revision 1 cover starting a run, continuing from
+older saves and restoring a missing or damaged record from its backup.
 
 The [test matrix](docs/TEST-MATRIX.md) covers a full run without console
 shortcuts, Continue in Acts 2 and 3, death, abandonment, victory, profile

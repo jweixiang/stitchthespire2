@@ -25,7 +25,8 @@ if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 
-$version = (Get-Content -LiteralPath (Join-Path $root "StitchtheSpire2.json") -Raw | ConvertFrom-Json).version
+$modVersion = (Get-Content -LiteralPath (Join-Path $root "StitchtheSpire2.json") -Raw | ConvertFrom-Json).version
+$version = if ($modVersion -eq "1.1.1") { "1.1.1-r1" } else { $modVersion }
 $dist = Join-Path $root "dist"
 $zipName = "StitchtheSpire2-$version.zip"
 $zip = Join-Path $dist $zipName

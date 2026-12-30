@@ -4,6 +4,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Reflection.PortableExecutable;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using HarmonyLib;
@@ -784,6 +787,11 @@ partial class Program
         string active1Path = Path.Combine(dataDir, "active_run1.json");
         string active2Path = Path.Combine(dataDir, "active_run2.json");
 
+        using (var pe = new PEReader(File.OpenRead(modPath)))
+        {
+            int imports = pe.GetMetadataReader().GetTableRowCount(TableIndex.ImplMap);
+            Check("the mod DLL declares no P/Invoke imports", imports == 0, $"ImplMap rows: {imports}");
+        }
         var mod = Assembly.LoadFrom(modPath);
 
         // The harness runs outside Godot, where the game's Log/GD static

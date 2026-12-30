@@ -3,10 +3,8 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Microsoft.Win32.SafeHandles;
 
 namespace StitchtheSpire2.Core;
 
@@ -70,23 +68,6 @@ internal static class SeedFileStore
         return slots;
     }
 
-    // Older Windows builds sometimes saved only the file change number
-    // for a locked active record. New active writes require the original text.
-    [DllImport("kernel32.dll")]
-    private static extern bool DeviceIoControl(SafeFileHandle handle, uint control, nint input, uint inputSize,
-        [Out] byte[] output, int size, out uint bytes, nint overlapped);
-
-    private static bool MatchesLegacyChange(string path, long expected)
-    {
-        if (!OperatingSystem.IsWindows() || expected >= 0) return false;
-        using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-        var data = new byte[1024];
-        if (!DeviceIoControl(handle, 0x000900EB, 0, 0, data, data.Length, out uint bytes, 0) ||
-            bytes < 60 || BitConverter.ToUInt32(data) > bytes) return false;
-        int offset = BitConverter.ToUInt16(data, 4) switch { 2 => 24, 3 when bytes >= 76 => 40, _ => 0 };
-        return offset != 0 && BitConverter.ToInt64(data, offset) == -expected;
-    }
-
     private static Pending? ReadEnvelope(string path, string slot, long number)
     {
         try
@@ -107,6 +88,7 @@ internal static class SeedFileStore
 
     // An exclusive lock could hide the original from v1.1.0. This payload
     // may corroborate an independent backup, never authorize a replacement.
+    // A nonzero change number identifies a different, unsupported format.
     internal static string? UnverifiedOpening(string path)
     {
         try
@@ -127,10 +109,8 @@ internal static class SeedFileStore
 
             // File length and timestamp alone cannot identify a restored file.
             bool active = IsActive(path);
-            if (edit.Original != null && edit.Original != original) return null;
-            if (edit.Original == null && (!active || !MatchesLegacyChange(path, edit.OriginalChange))) return null;
-            bool valid = active ? edit.Previous == 0 &&
-                StitchState.ValidActiveEdit(edit.Content, edit.Original == null ? original : null) :
+            if (edit.Original != original) return null;
+            bool valid = active ? edit.Previous == 0 && StitchState.ValidActiveEdit(edit.Content) :
                 IsSettings(path) ? StitchState.ValidSettingsEdit(edit.Content) : StitchState.ValidHistoryEdit(edit.Content);
             return valid ? edit : null;
         }

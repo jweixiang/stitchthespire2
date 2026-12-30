@@ -26,7 +26,7 @@ public static class ModEntry
             ModHealth.Evaluate(BuildRequirements(), BuildFieldRequirements());
             StitchState.SetEnabled(ModHealth.Usable);
 
-            ModLog.Info($"[StitchtheSpire2] loaded {ModHealth.ModVersion}");
+            ModLog.Info($"[StitchtheSpire2] loaded {ModHealth.ModVersion} (Revision 1)");
         }
         catch (Exception e)
         {

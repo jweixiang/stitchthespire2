@@ -222,15 +222,44 @@ partial class Program
             string next = Record110(primary);
             string slot = primary + ".pending";
 
-            string StageOpening(string copy, string content)
+            string StageOpening(string copy, string content, long? change = null)
             {
                 Pair(prior, copy);
                 var edit = Stage(primary, content);
                 edit["Original"] = null;
+                if (change.HasValue) edit["OriginalChange"] = change.Value;
                 string text = edit.ToJsonString();
                 File.WriteAllText(slot, text);
                 return text;
             }
+
+            string ReadPrimary() => (string)Call("Core.SeedFileStore", "Read", primary);
+            foreach (long change in new[] { -123L, 123L })
+            {
+                string edit = StageOpening(first, first, change);
+                Check($"OriginalChange {change} without original text can neither replace a run nor corroborate a backup",
+                    ReadPrimary() == prior && !Active(Load(opening)) && Notice() == "Mismatch" &&
+                    File.ReadAllText(primary) == prior && File.ReadAllText(backup) == first &&
+                    File.ReadAllText(slot) == edit);
+            }
+
+            string zero = StageOpening(first, first, 0);
+            Check("an explicit zero change number permits only the independent v1.1.0 backup to resume",
+                ReadPrimary() == prior && Active(Load(opening)) && Notice() == "WriteFailed" &&
+                StringProp(ReadJson(backup), "mod_version") == ExpectedModVersion &&
+                File.ReadAllText(primary) == prior && File.ReadAllText(slot) == zero);
+
+            // Both originals describe identical JSON and have the same length and timestamp.
+            Pair(" " + prior, null);
+            var pending = Stage(primary, first);
+            pending["OriginalChange"] = -123L;
+            File.WriteAllText(slot, pending.ToJsonString());
+            Check("an exact original permits a staged active edit even with a legacy change number",
+                ReadPrimary() == first && File.ReadAllText(primary) == " " + prior);
+            pending["Original"] = "\t" + prior;
+            File.WriteAllText(slot, pending.ToJsonString());
+            Check("a whitespace difference in the original invalidates a staged active edit",
+                ReadPrimary() == " " + prior && File.ReadAllText(primary) == " " + prior);
 
             foreach (var (save, record) in new[] { (opening, first), (second, next) })
             {

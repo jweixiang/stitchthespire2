@@ -118,25 +118,26 @@ Expand the panel and click [b]Settings[/b] to the left of the arrow. Click the c
 [url=https://github.com/jweixiang/stitchthespire2]项目源码[/url]  |  [url=https://github.com/jweixiang/stitchthespire2/releases]更新日志[/url]  |  [url=https://github.com/jweixiang/stitchthespire2/issues]问题反馈[/url]
 ```
 
-## Workshop change notes (1.1.0)
+## Workshop change notes (1.1.1 Revision 1)
 
-- Open **Settings** beside the arrow to choose how repeated seeds work. New runs default to **Continue and restore**, which carries streams across consecutive uses of the same seed and resumes the starting seed when you return to it.
-- Turn on **Avoid repeat Ancients** to replace a repeated shared Ancient without rerolling the other rooms. This option is off by default.
-- Runs continued from 1.0.x keep **Reset each act** with repeat avoidance off.
-- If you might switch back, back up your game save and the mod's seed records before upgrading. Once 1.1.0 restores the run, 1.0.x can no longer read the updated seed record.
+v1.1.1 修正版 (Revision 1)
 
-- 点箭头旁的**设置**，即可选择重复使用种子时的规则。新对局默认**延续并恢复**，相邻两幕使用相同种子时延续随机流，回到开局种子时接着离开前的进度继续。
-- 新增**避免先古之民重复**，默认关闭。开启后可替换重复的共享先古之民，其他房间不变。
-- 从 1.0.x 继续的对局仍按**每幕重置**处理，保留重复的先古之民。
-- 如果打算回退到旧版，请在升级前备份游戏存档和模组的种子记录。1.1.0 成功恢复对局后会更新种子记录，1.0.x 无法读取更新后的记录。
+- Continue checks both seed records before repairing a missing or damaged copy.
+- The seed panel opens upward to keep ascension visible. Keyboard and controller users can move between the mode dropdown and the seed fields.
+- Save recovery no longer calls a native Windows API. An old pending edit needs the original text to match the file on disk.
+- Back up your save and seed records together before updating. Keep only one installation.
+
+- 继续游戏时会先核对两份分幕记录，再修复缺失或损坏的副本。
+- 种子面板向上展开，进阶说明和箭头保持可见。键盘和手柄可以在模式下拉框与种子输入框之间移动焦点。
+- 恢复存档时不再调用 Windows 原生接口。旧版暂存记录必须包含与磁盘文件一致的原文才能写回。
+- 更新前请一并备份游戏存档和分幕记录。只保留一份模组。
 
 ## Tags / metadata
 
-* Singleplayer
-* Custom Run
-* Seeds
-* Quality of Life
-* Modifiers
+* QoL
+* Utility
+* English
+* Simplified Chinese
 
 ## Required assets
 

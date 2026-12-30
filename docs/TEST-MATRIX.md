@@ -1,4 +1,4 @@
-# 1.1.1 test matrix
+# 1.1.1 Revision 1 test matrix
 
 Run one copy of **Slay the Spire 2 v0.115.0** in singleplayer on a
 disposable profile. Of the **25 required cases**, 24 use the release
@@ -24,6 +24,7 @@ and filter for `[StitchtheSpire2]`.
 | Log line | Meaning |
 |---|---|
 | `health: ok (game v0.115.0, mod 1.1.1)` | Startup guard passed. |
+| `loaded 1.1.1 (Revision 1)` | The revised build loaded. |
 | `health: degraded (…)` | An optional patch is missing. Check the log for the affected feature. |
 | `health: disabled (…)` / `disabled: …` | The mod refused to run. The Custom Mode screen shows the banner. |
 | `opening room replay verified` | All three acts matched the opening replay. |
@@ -285,11 +286,11 @@ and event pools all matched.
       in any session that was supposed to work.
 - [ ] `dotnet build StitchtheSpire2.csproj -c Release` is 0 warnings / 0 errors.
 - [ ] The offline verifier `./scripts/verify.ps1` (or `cd tests/Verify && dotnet run -c Release`)
-      prints `ALL CHECKS PASSED` (1,519 checks on Windows).
+      prints `ALL CHECKS PASSED` (1,525 checks on Windows), including the check for zero P/Invoke imports.
 - [ ] `StitchtheSpire2.json` version is `1.1.1` and its description is present.
-- [ ] `./scripts/package.ps1` produced `dist/StitchtheSpire2-1.1.1.zip`, containing dll + json + `README.md` +
+- [ ] `./scripts/package.ps1` produced `dist/StitchtheSpire2-1.1.1-r1.zip`, containing dll + json + `README.md` +
       `README.zh-CN.md` + `LICENSE` + `docs/TEST-MATRIX.md` + `docs/WORKSHOP.md` +
-      `docs/ARCHITECTURE.md` + `docs/RELEASE-1.1.1.md`.
+      `docs/ARCHITECTURE.md` + `docs/RELEASE-1.1.1-r1.md`.
 - [ ] The ZIP's SHA-256 matches the `.zip.sha256` file and both language
       sections of the repository release notes. The copy inside the ZIP
       links to the release.

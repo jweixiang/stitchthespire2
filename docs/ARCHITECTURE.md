@@ -476,8 +476,10 @@ target needs at most one new `.pending` file.
 Older builds could also create `.pending.next` and numbered files.
 The reader starts with the newest and follows earlier links for
 settings and history. It removes the oldest files first.
-Some older Windows records lack the original text. Publishing such a
-staged record requires a matching file change number.
+Revision 1 never queries the Windows change journal. A pending record
+with only a change number cannot replace a file. The reader keeps
+`OriginalChange` so a nonzero value cannot qualify for the v1.1.0
+backup check below.
 
 An exclusive lock at startup could leave v1.1.0 without either the
 original text or a change number. If both records lack IDs and the
