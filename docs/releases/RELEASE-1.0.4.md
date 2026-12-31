@@ -54,7 +54,7 @@ checks passed, covering modifier restrictions, save recovery, history and
 failure handling. Acts 2 and 3 matched fresh runs for all 100 target seeds,
 including 48 that picked a different starting region.
 
-See the [test matrix](TEST-MATRIX.md) for steps and expected results.
+See the [test matrix](../TEST-MATRIX.md) for steps and expected results.
 
 **SHA-256** `a8f6f890c309db259fda1d2da498633a1ccc02b1165795af96e40c636d3ce9c8  StitchtheSpire2-1.0.4.zip`
 
@@ -88,6 +88,6 @@ See the [test matrix](TEST-MATRIX.md) for steps and expected results.
 
 Release 构建通过，0 警告、0 错误。268 项离线检查全部通过，覆盖特效限制、读档恢复、历史记录和拼接失败时的处理。100 组目标种子的第二阶段和第三阶段房间均与原版一致，其中 48 组的起始地区不同。
 
-测试步骤和预期结果见[测试矩阵](TEST-MATRIX.md)。
+测试步骤和预期结果见[测试矩阵](../TEST-MATRIX.md)。
 
 **SHA-256** `a8f6f890c309db259fda1d2da498633a1ccc02b1165795af96e40c636d3ce9c8  StitchtheSpire2-1.0.4.zip`

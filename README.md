@@ -1,13 +1,13 @@
 # Stitch the Spire 2
 
-**English** · [简体中文](README.zh-CN.md)
+**English** · [简体中文](README.zh-CN.md) · [Documentation](docs/)
 
 Choose a seed for each act of Slay the Spire 2. Run one copy of the game
 and select **Singleplayer → Custom → Standard** or **Dread**.
 
 **v1.1.1 Revision 1** removes a Windows native call from save recovery.
 The mod still reports version 1.1.1. Look for `loaded 1.1.1 (Revision 1)`
-in the startup log. [Read the release notes](docs/RELEASE-1.1.1-r1.md).
+in the startup log. [Read the release notes](docs/releases/RELEASE-1.1.1-r1.md).
 
 **Before upgrading**, back up the game save and its [seed files](#seed-files)
 together. Continue updates the records. To roll back, restore the whole
@@ -409,7 +409,8 @@ src/
   UI/                  Custom Run seed box and top-right seed readout
 tests/
   Verify/              offline check suite
-docs/                  architecture, test matrix, Workshop copy, release notes
+docs/                  architecture, test matrix, Workshop copy and cover
+  releases/            release notes by version
 scripts/               build / verify / package helpers
 ```
 

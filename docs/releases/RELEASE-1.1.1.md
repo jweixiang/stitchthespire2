@@ -126,7 +126,7 @@ Back up your game save, both `active_run<N>` files and matching
 To roll back, restore all of these files together from the same backup.
 
 All 1,519 offline checks passed on Windows with the v0.115.0 game assemblies.
-The [in-game checks](TEST-MATRIX.md) covered the seed panel at 900p,
+The [in-game checks](../TEST-MATRIX.md) covered the seed panel at 900p,
 1080p and 1440p in English, Simplified Chinese and Traditional Chinese.
 We checked keyboard navigation and simulated controller input. We
 haven't tested a physical controller or pasting from the Windows clipboard.
@@ -174,7 +174,7 @@ Some runs used automated kills to reach later acts.
 本次更新改动了转幕记录和校验方式。升级前请备份游戏存档、两份 `active_run<N>` 文件及对应的 `.pending*` 暂存文件。需要退回旧版时，请一起还原同一次备份里的全部文件。
 
 使用 Windows 版游戏 v0.115.0 的程序集，1519 项离线检查全部通过。
-[游戏内检查](TEST-MATRIX.md)覆盖了英文、简中和繁中界面，分别在 900p、1080p 和 1440p 下检查了种子面板。
+[游戏内检查](../TEST-MATRIX.md)覆盖了英文、简中和繁中界面，分别在 900p、1080p 和 1440p 下检查了种子面板。
 键盘导航和模拟手柄输入均通过，实体手柄和 Windows 剪贴板粘贴尚未验证。部分对局用自动击杀推进到后续幕。
 
 **SHA-256** `5c72dd451b33c13f07fc3721147be3751f9b9d300d2c3cf4daed290b1e0e1d33  StitchtheSpire2-1.1.1.zip`

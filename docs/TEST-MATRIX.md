@@ -290,7 +290,7 @@ and event pools all matched.
 - [ ] `StitchtheSpire2.json` version is `1.1.1` and its description is present.
 - [ ] `./scripts/package.ps1` produced `dist/StitchtheSpire2-1.1.1-r1.zip`, containing dll + json + `README.md` +
       `README.zh-CN.md` + `LICENSE` + `docs/TEST-MATRIX.md` + `docs/WORKSHOP.md` +
-      `docs/ARCHITECTURE.md` + `docs/RELEASE-1.1.1-r1.md`.
+      `docs/ARCHITECTURE.md` + `docs/releases/RELEASE-1.1.1-r1.md`.
 - [ ] The ZIP's SHA-256 matches the `.zip.sha256` file and both language
       sections of the repository release notes. The copy inside the ZIP
       links to the release.

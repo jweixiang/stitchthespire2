@@ -8,7 +8,7 @@ $originals = @{
     "dist/staging/keep.txt" = "unrelated file"
     "dist/StitchtheSpire2-1.1.1.zip" = "original zip"
     "dist/StitchtheSpire2-1.1.1.zip.sha256" = "original hash"
-    "docs/RELEASE-1.1.1.md" = "original notes"
+    "docs/releases/RELEASE-1.1.1.md" = "original notes"
 }
 
 function Assert-Originals {
@@ -37,7 +37,7 @@ function Assert-PackageFailure {
 function Test-Release([string]$modVersion, [string]$releaseVersion) {
     $zipName = "StitchtheSpire2-$releaseVersion.zip"
     $zip = Join-Path $root "dist/$zipName"
-    $release = "docs/RELEASE-$releaseVersion.md"
+    $release = "docs/releases/RELEASE-$releaseVersion.md"
     $notes = Join-Path $root $release
     $manifest = '{"version":"' + $modVersion + '"}'
     [IO.File]::WriteAllText((Join-Path $root "StitchtheSpire2.json"), $manifest)
@@ -98,7 +98,7 @@ function Test-Release([string]$modVersion, [string]$releaseVersion) {
 }
 
 try {
-    foreach ($dir in "scripts", "docs", "bin/Release/net9.0", "dist/staging") {
+    foreach ($dir in "scripts", "docs/releases", "bin/Release/net9.0", "dist/staging") {
         [void][IO.Directory]::CreateDirectory((Join-Path $root $dir))
     }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../scripts/package.ps1") -Destination $package

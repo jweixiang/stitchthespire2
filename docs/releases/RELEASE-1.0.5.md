@@ -27,7 +27,7 @@ keep your saves and mod data. Launch the game and enable the mod.
 All 293 offline checks passed with the v0.115.0 game assemblies. In Dread
 at A10, the verifier used seeds `1 / 19 / 22` and reloaded the save in Act 2.
 The maps, rooms, Dominions and both final bosses matched fresh runs for
-the corresponding seeds. The [test matrix](TEST-MATRIX.md) lists the
+the corresponding seeds. The [test matrix](../TEST-MATRIX.md) lists the
 in-game checks still to run.
 
 **SHA-256** `88545afe3b4043620a682cf737940c0cbdc610e6ebc56d546360852a410db563  StitchtheSpire2-1.0.5.zip`
@@ -50,6 +50,6 @@ in-game checks still to run.
 
 ### 验证
 
-已用游戏 v0.115.0 的程序集通过全部 293 项离线检查。恐惧模式进阶 10 的测试使用种子 `1 / 19 / 22`，在第 2 幕读档后继续。第 2、3 幕的地图、房间、Boss 效果和第 3 幕的两位 Boss 都与对应种子的新局一致。待完成的游戏内测试见[测试矩阵](TEST-MATRIX.md)。
+已用游戏 v0.115.0 的程序集通过全部 293 项离线检查。恐惧模式进阶 10 的测试使用种子 `1 / 19 / 22`，在第 2 幕读档后继续。第 2、3 幕的地图、房间、Boss 效果和第 3 幕的两位 Boss 都与对应种子的新局一致。待完成的游戏内测试见[测试矩阵](../TEST-MATRIX.md)。
 
 **SHA-256** `88545afe3b4043620a682cf737940c0cbdc610e6ebc56d546360852a410db563  StitchtheSpire2-1.0.5.zip`
